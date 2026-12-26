@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"net/http/httptest"
 	"strings"
 	"sync"
@@ -271,6 +272,10 @@ func TestMissionGrantFingerprintAndOwnerActivation(t *testing.T) {
 	}
 	l.Enabled = true
 	l.Dry = false
+	if _, err = a.loopSave(l, false); !errors.Is(err, errMissionConflict) {
+		t.Fatalf("owner must take over: %v", err)
+	}
+	mustStatus(t, request(t, a, "POST", "/api/missions/"+sid+"/loops/"+lid+"/takeover", map[string]any{"expected_version": l.Version}, true), 200)
 	if _, err = a.loopSave(l, false); err != nil {
 		t.Fatal(err)
 	}

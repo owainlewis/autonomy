@@ -229,9 +229,27 @@ func (a *App) claim(lid, source string, manualDry bool) (Run, Executor, error) {
 	if !dry && !exists && source == "manual" {
 		return Run{}, Executor{}, errors.New("no operator-configured executor")
 	}
+	agentID, hold, err := a.liveAdmission(tx, l, source, dry, e, exists, promptDrift)
+	if err != nil {
+		return Run{}, Executor{}, err
+	}
+	if hold != "" {
+		if err = holdLiveLoop(tx, lid, hold); err != nil {
+			return Run{}, Executor{}, err
+		}
+		if err = tx.Commit(); err != nil {
+			return Run{}, Executor{}, err
+		}
+		return Run{}, Executor{}, errMissionForbidden
+	}
 	r := Run{ID: id(), LoopID: lid, Started: now(), Source: source, Dry: dry, Status: "running", Version: l.Version, Executor: l.Executor, ExecutorDigest: fp}
 	if _, err = tx.Exec("INSERT INTO runs(id,loop_id,started,finished,source,dry,status,output,version,executor,executor_digest) VALUES(?,?,?,?,?,?,?,?,?,?,?)", r.ID, lid, r.Started, nil, source, dry, r.Status, "", r.Version, r.Executor, r.ExecutorDigest); err != nil {
 		return Run{}, Executor{}, err
+	}
+	if agentID != "" {
+		if _, err = tx.Exec("INSERT INTO mission_live_admissions(run_id,agent_id,admitted_at) VALUES(?,?,?)", r.ID, agentID, r.Started); err != nil {
+			return Run{}, Executor{}, err
+		}
 	}
 	if promptDrift {
 		e.PromptSHA = "!drift"
@@ -278,6 +296,29 @@ func (a *App) finish(r Run, e Executor) Run {
 	if err == nil {
 		if r.Status == "interrupted" || r.Status == "timed-out" {
 			_, err = tx.Exec("UPDATE loops SET enabled=0,next_run=NULL WHERE id=?", r.LoopID)
+			if err == nil {
+				_, err = tx.Exec("INSERT OR IGNORE INTO mission_live_uncertainty(loop_id,detected_at,reason) SELECT loop_id,?,'uncertain interrupted or timed-out run; owner review required' FROM mission_live_bindings WHERE loop_id=?", now(), r.LoopID)
+				if err == nil {
+					_, err = tx.Exec("UPDATE mission_live_bindings SET status='held',held_reason='uncertain interrupted or timed-out run; owner review required',updated_at=? WHERE loop_id=?", now(), r.LoopID)
+				}
+			}
+			if err == nil {
+				_, err = tx.Exec("UPDATE loops SET dry=1 WHERE id=? AND id IN (SELECT loop_id FROM mission_live_bindings WHERE status='held')", r.LoopID)
+			}
+
+		}
+		// A failed real grant-admitted command may already have had effects.
+		// Never retry that grant automatically; legacy owner schedules retain
+		// their existing behavior because only admitted agent runs match.
+		if err == nil && r.Status == "failed" && !r.Dry {
+			reason := "failed scheduled command; effects unverified; owner review required"
+			_, err = tx.Exec("INSERT OR IGNORE INTO mission_live_uncertainty(loop_id,detected_at,reason) SELECT b.loop_id,?,? FROM mission_live_bindings b JOIN mission_live_admissions a ON a.agent_id=b.agent_id AND a.run_id=? WHERE b.loop_id=?", t, reason, r.ID, r.LoopID)
+			if err == nil {
+				_, err = tx.Exec("UPDATE mission_live_bindings SET status='held',held_reason=?,updated_at=? WHERE loop_id=? AND EXISTS(SELECT 1 FROM mission_live_admissions WHERE run_id=?)", reason, t, r.LoopID, r.ID)
+			}
+			if err == nil {
+				_, err = tx.Exec("UPDATE loops SET enabled=0,dry=1,next_run=NULL WHERE id=? AND EXISTS(SELECT 1 FROM mission_live_admissions WHERE run_id=?)", r.LoopID, r.ID)
+			}
 		}
 		if err == nil {
 			_, err = tx.Exec("UPDATE runs SET status=?,output=?,finished=?,exit_code=? WHERE id=? AND status='running'", r.Status, r.Output, t, r.ExitCode, r.ID)
@@ -299,6 +340,10 @@ func (a *App) finish(r Run, e Executor) Run {
 	return r
 }
 func (a *App) tick() {
+	if err := a.holdExpiredGrants(); err != nil {
+		log.Printf("grant expiry reconciliation failed: %v", err)
+		return
+	}
 	rows, err := a.db.Query("SELECT id FROM loops WHERE enabled=1 AND trigger='schedule' AND next_run<=? ORDER BY next_run", now())
 	if err != nil {
 		log.Printf("scheduler query failed: %v", err)

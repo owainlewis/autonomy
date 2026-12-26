@@ -24,8 +24,11 @@ func problem(w http.ResponseWriter, err error) {
 	if errors.Is(err, sql.ErrNoRows) {
 		code = 404
 	}
-	if errors.Is(err, errBusy) {
+	if errors.Is(err, errBusy) || errors.Is(err, errMissionConflict) {
 		code = 409
+	}
+	if errors.Is(err, errMissionForbidden) {
+		code = 403
 	}
 	send(w, code, map[string]string{"error": err.Error()})
 }

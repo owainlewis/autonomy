@@ -28,7 +28,7 @@ CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY);
 `
 
 func (a *App) init() error {
-	if _, err := a.db.Exec(schema + authSchema + missionSchema); err != nil {
+	if _, err := a.db.Exec(schema + authSchema + missionSchema + liveGrantSchema); err != nil {
 		return err
 	}
 	// Existing schema upgrades in place.
@@ -64,6 +64,17 @@ func (a *App) init() error {
 		return err
 	}
 	defer tx.Rollback()
+	// Interrupted agent-bound runs remain held; no automatic replay.
+	if _, err = tx.Exec("INSERT OR IGNORE INTO mission_live_uncertainty(loop_id,detected_at,reason) SELECT b.loop_id,?, 'interrupted run; verify before owner takeover' FROM mission_live_bindings b JOIN runs r ON r.loop_id=b.loop_id WHERE r.status='running'", now()); err != nil {
+		return err
+	}
+
+	if _, err = tx.Exec("UPDATE mission_live_bindings SET status='held',held_reason='interrupted run; verify before reactivation',updated_at=? WHERE loop_id IN (SELECT loop_id FROM runs WHERE status='running')", now()); err != nil {
+		return err
+	}
+	if _, err = tx.Exec("UPDATE loops SET dry=1 WHERE id IN (SELECT loop_id FROM mission_live_bindings WHERE status='held')"); err != nil {
+		return err
+	}
 	// A crash leaves an uncertain receipt, never a falsely successful one.
 	// Pause affected loops first: an external side effect may already have happened.
 	if _, err = tx.Exec("UPDATE loops SET enabled=0,next_run=NULL WHERE EXISTS(SELECT 1 FROM runs WHERE loop_id=loops.id AND status='running')"); err != nil {
@@ -219,8 +230,32 @@ func (a *App) loopSave(l Loop, create bool) (string, error) {
 		_, err := a.db.Exec("INSERT INTO loops(id,system_id,name,trigger,interval_min,executor,definition,authority,evaluation,enabled,dry,next_run) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)", l.ID, l.SystemID, l.Name, l.Trigger, l.Interval, l.Executor, l.Definition, l.Authority, l.Evaluation, l.Enabled, l.Dry, l.Next)
 		return l.ID, err
 	}
-	res, err := a.db.Exec("UPDATE loops SET name=?,trigger=?,interval_min=?,executor=?,definition=?,authority=?,evaluation=?,enabled=?,dry=?,next_run=?,version=version+1 WHERE id=? AND NOT EXISTS (SELECT 1 FROM runs WHERE loop_id=? AND status='running')", l.Name, l.Trigger, l.Interval, l.Executor, l.Definition, l.Authority, l.Evaluation, l.Enabled, l.Dry, l.Next, l.ID, l.ID)
-	return l.ID, affected(res, err)
+	tx, err := a.db.Begin()
+	if err != nil {
+		return l.ID, err
+	}
+	defer tx.Rollback()
+	var bound int
+	if err = tx.QueryRow("SELECT COUNT(*) FROM mission_live_bindings WHERE loop_id=?", l.ID).Scan(&bound); err != nil {
+		return l.ID, err
+	}
+	if bound != 0 {
+		return l.ID, errMissionConflict
+	}
+	if l.Enabled && !l.Dry {
+		var managed int
+		if err = tx.QueryRow("SELECT COUNT(*) FROM mission_managed_loops WHERE loop_id=?", l.ID).Scan(&managed); err != nil {
+			return l.ID, err
+		}
+		if managed != 0 {
+			return l.ID, errMissionConflict
+		}
+	}
+	res, err := tx.Exec("UPDATE loops SET name=?,trigger=?,interval_min=?,executor=?,definition=?,authority=?,evaluation=?,enabled=?,dry=?,next_run=?,version=version+1 WHERE id=? AND NOT EXISTS (SELECT 1 FROM runs WHERE loop_id=? AND status='running')", l.Name, l.Trigger, l.Interval, l.Executor, l.Definition, l.Authority, l.Evaluation, l.Enabled, l.Dry, l.Next, l.ID, l.ID)
+	if err = affected(res, err); err != nil {
+		return l.ID, err
+	}
+	return l.ID, tx.Commit()
 }
 func (a *App) remove(kind, key string) error {
 	var query string

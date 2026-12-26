@@ -26,7 +26,8 @@ Follow the **[ten-minute quickstart](docs/quickstart.md)** to create a disposabl
 ## What you can do today
 
 - Define systems with visible goals and manual or interval-scheduled loops.
-- See independent loop states in Map, manage definitions in Loops, and inspect execution history in Runs.
+- Open a goal-centric mission workspace with shared versioned context, loop map, run receipts and an inbox of reported outcomes and proposals.
+- Give a scoped local agent an expiring grant to propose work or manage its own drafts. An explicit recurring-execution grant can admit only its owned scheduled loops under pinned executor, cadence, count and rolling daily admission limits.
 - Select operator-configured scripts, see their configured prompt source where supplied, and observe bounded live stdout/stderr, exit status and durable receipts.
 - Start with dry runs; prevent overlapping execution of the same loop; pause on interrupted or uncertain effects.
 - Use local password authentication and a single loopback HTTP API.
@@ -35,21 +36,22 @@ Follow the **[ten-minute quickstart](docs/quickstart.md)** to create a disposabl
 
 Read the [product vision](vision.md) for the goals and the near-term success criteria.
 
-**Code-first, UI-operated.** Version systems, triggers, scripts, prompts, authority and evaluation in Git; reconcile one deployed revision with the interface, and make drift visible. Read-only YAML planning validates desired definitions and previews drift. The mission-workspace candidate adds versioned context, scoped local agent identities, proposals and reported outcomes; see [agent interface](docs/agent-api.md) for the boundary and candidate status. YAML deployment, alert delivery, team access and generic MCP remain future work.
+**Code-first, UI-operated.** Version systems, triggers, scripts, prompts, authority and evaluation in Git; reconcile one deployed revision with the interface, and make drift visible. Read-only YAML planning validates desired definitions and previews drift. The mission-workspace and bounded recurring grant make local agent operation visible; see [agent interface](docs/agent-api.md) and [agent CLI](docs/agent-cli.md) for the candidate's exact authority boundary. Grant execution is off by default, and agent manual real execution is not supported. YAML deployment, alert delivery, team access and generic MCP remain future work.
 
 Use deterministic software where it can reliably do the work and agents where contextual judgement helps. A zero exit code is execution evidence, not proof of a valuable business outcome. Keep the operating loop and its improvement loop distinct; measure quality, recovery, cost and human review time.
 
 ## Safe examples and development
 
 - [Mission design guide](docs/missions.md): goal, context, loops, evidence, authority and improvement.
-- [Agent interface](docs/agent-api.md): current local API and scoped agent boundary.
+- [Agent interface](docs/agent-api.md): local API and scoped agent boundary.
+- [Agent CLI](docs/agent-cli.md): local agent tool using that same scoped API.
 - [Runnable local examples](examples/README.md): success, failure and incremental output scripts; optional bounded agent connectivity.
 - [Operating guide](docs/operating.md): script configuration, prompt templates, execution boundaries and local/VPS considerations.
 - [Independent health watchdog](docs/health.md): read-only checks for missed schedules, failed/stale receipts and unknown database state.
 - [Contributing](CONTRIBUTING.md): run `just check` before a pull request.
 - [Security](SECURITY.md): threat model, limitations and reporting.
 
-This MVP is **local and single-user**, not a production multi-tenant service. Trusted scripts execute with the service OS identity, not a general sandbox. Keep the listener on loopback; use reviewed TLS, access control and least-privilege identities before remote exposure. No production uptime, independent monitoring, or broad autonomous authority is promised.
+This MVP is **local and single-user**, not a production multi-tenant service. Trusted scripts execute with the service OS identity, not a general sandbox. Keep the listener on loopback; use reviewed TLS, access control and least-privilege identities before remote exposure. The standalone health check detects missed schedules and failed receipts; independently delivered remote alerts and pre-admission grant-hold alerting are not implemented. No production uptime or broad autonomous authority is promised.
 
 ## License
 

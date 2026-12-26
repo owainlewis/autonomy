@@ -41,20 +41,21 @@ type System struct {
 	Loops       []Loop `json:"loops"`
 }
 type Loop struct {
-	ID         string `json:"id"`
-	SystemID   string `json:"system_id"`
-	Name       string `json:"name"`
-	Trigger    string `json:"trigger"`
-	Interval   int    `json:"interval_min"`
-	Executor   string `json:"executor"`
-	Definition string `json:"definition"`
-	Authority  string `json:"authority"`
-	Evaluation string `json:"evaluation"`
-	Enabled    bool   `json:"enabled"`
-	Dry        bool   `json:"dry"`
-	Next       *int64 `json:"next_run"`
-	Version    int    `json:"version"`
-	Runs       []Run  `json:"runs"`
+	ID             string `json:"id"`
+	SystemID       string `json:"system_id"`
+	Name           string `json:"name"`
+	Trigger        string `json:"trigger"`
+	Interval       int    `json:"interval_min"`
+	Executor       string `json:"executor"`
+	Definition     string `json:"definition"`
+	Authority      string `json:"authority"`
+	Evaluation     string `json:"evaluation"`
+	Enabled        bool   `json:"enabled"`
+	Dry            bool   `json:"dry"`
+	Next           *int64 `json:"next_run"`
+	Version        int    `json:"version"`
+	Runs           []Run  `json:"runs"`
+	ManagedAgentID string `json:"managed_agent_id,omitempty"`
 }
 type Run struct {
 	ID             string `json:"id"`
@@ -265,6 +266,15 @@ func (a *App) runScheduler() {
 	}
 }
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "agent" {
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		if err := runAgentCLI(ctx, os.Args[2:], os.Stdin, os.Stdout, os.Getenv); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
 	if len(os.Args) > 1 && os.Args[1] == "plan" {
 		if err := runPlan(os.Args[2:], os.Stdout); err != nil {
 			log.Fatal(err)

@@ -47,6 +47,8 @@ type MissionAgent struct {
 	CanManageDraftLoops bool     `json:"can_manage_draft_loops"`
 	MaxLoops            int      `json:"max_loops"`
 	MinIntervalMinutes  int      `json:"min_interval_minutes"`
+	AllowExecute        bool     `json:"allow_execute"`
+	MaxRealRunsPerDay   int      `json:"max_real_runs_per_day"`
 	executorDigests     map[string]string
 }
 type agentInput struct {
@@ -56,6 +58,8 @@ type agentInput struct {
 	CanManageDraftLoops bool     `json:"can_manage_draft_loops"`
 	MaxLoops            int      `json:"max_loops"`
 	MinIntervalMinutes  int      `json:"min_interval_minutes"`
+	AllowExecute        bool     `json:"allow_execute"`
+	MaxRealRunsPerDay   int      `json:"max_real_runs_per_day"`
 }
 type loopDefinition struct {
 	Name       string `json:"name"`
@@ -100,15 +104,16 @@ type Outcome struct {
 	CreatedAt      int64  `json:"created_at"`
 }
 type MissionView struct {
-	SystemID    string            `json:"system_id"`
-	Name        string            `json:"name"`
-	Goal        string            `json:"goal"`
-	Description string            `json:"description"`
-	Loops       []Loop            `json:"loops"`
-	Contexts    []ContextDoc      `json:"contexts"`
-	Proposals   []MissionProposal `json:"proposals"`
-	Outcomes    []Outcome         `json:"outcomes"`
-	Agents      []MissionAgent    `json:"agents"`
+	SystemID     string            `json:"system_id"`
+	Name         string            `json:"name"`
+	Goal         string            `json:"goal"`
+	Description  string            `json:"description"`
+	Loops        []Loop            `json:"loops"`
+	Contexts     []ContextDoc      `json:"contexts"`
+	Proposals    []MissionProposal `json:"proposals"`
+	Outcomes     []Outcome         `json:"outcomes"`
+	Agents       []MissionAgent    `json:"agents"`
+	LiveBindings []LiveBinding     `json:"live_bindings"`
 }
 
 const proposalCols = "id,agent_id,request_id,direct,action,loop_id,expected_version,definition,executor_digest,status,created_at,resolved_at,applied_loop_id"
@@ -143,6 +148,12 @@ func scanProposal(row scanner) (MissionProposal, error) {
 }
 func (a *App) createMissionAgent(sid string, in agentInput) (MissionAgent, string, error) {
 	in.Name = strings.TrimSpace(in.Name)
+	if in.AllowExecute && (!in.CanManageDraftLoops || len(in.Executors) == 0 || in.MaxRealRunsPerDay < 1 || in.MaxRealRunsPerDay > 50) {
+		return MissionAgent{}, "", errors.New("execution grant requires draft authority, explicit executor pins and rolling cap 1–50")
+	}
+	if !in.AllowExecute && in.MaxRealRunsPerDay != 0 {
+		return MissionAgent{}, "", errors.New("execution cap requires opt-in")
+	}
 	if in.Name == "" || !validText(in.Name, 100) || in.TTLMinutes < 1 || in.TTLMinutes > 10080 || len(in.Executors) > 64 {
 		return MissionAgent{}, "", errors.New("name, TTL 1–10080 minutes and explicit configured executors required")
 	}
@@ -174,7 +185,7 @@ func (a *App) createMissionAgent(sid string, in agentInput) (MissionAgent, strin
 		return MissionAgent{}, "", err
 	}
 	token := base64.RawURLEncoding.EncodeToString(tokenBytes[:])
-	ag := MissionAgent{ID: id(), Name: in.Name, Executors: in.Executors, CanManageDraftLoops: in.CanManageDraftLoops, MaxLoops: in.MaxLoops, MinIntervalMinutes: in.MinIntervalMinutes, executorDigests: scopes, ExpiresAt: now() + int64(in.TTLMinutes)*60}
+	ag := MissionAgent{AllowExecute: in.AllowExecute, MaxRealRunsPerDay: in.MaxRealRunsPerDay, ID: id(), Name: in.Name, Executors: in.Executors, CanManageDraftLoops: in.CanManageDraftLoops, MaxLoops: in.MaxLoops, MinIntervalMinutes: in.MinIntervalMinutes, executorDigests: scopes, ExpiresAt: now() + int64(in.TTLMinutes)*60}
 	tx, err := a.db.Begin()
 	if err != nil {
 		return MissionAgent{}, "", err
@@ -193,6 +204,11 @@ func (a *App) createMissionAgent(sid string, in agentInput) (MissionAgent, strin
 	if _, err = tx.Exec("INSERT INTO mission_agents(id,system_id,name,token_hash,executors,executor_digests,can_manage_draft_loops,max_loops,min_interval_minutes,expires_at) VALUES(?,?,?,?,?,?,?,?,?,?)", ag.ID, sid, ag.Name, tokenHash(token), string(raw), string(digests), ag.CanManageDraftLoops, ag.MaxLoops, ag.MinIntervalMinutes, ag.ExpiresAt); err != nil {
 		return MissionAgent{}, "", err
 	}
+	if ag.AllowExecute {
+		if _, err = tx.Exec("INSERT INTO mission_execution_grants(agent_id,max_real_runs_per_day) VALUES(?,?)", ag.ID, ag.MaxRealRunsPerDay); err != nil {
+			return MissionAgent{}, "", err
+		}
+	}
 	return ag, token, tx.Commit()
 }
 func agentFromRequest(tx *sql.Tx, r *http.Request) (string, MissionAgent, error) {
@@ -210,6 +226,9 @@ func agentFromRequest(tx *sql.Tx, r *http.Request) (string, MissionAgent, error)
 		return "", ag, errMissionUnauthorized
 	}
 	if json.Unmarshal([]byte(raw), &ag.Executors) != nil || json.Unmarshal([]byte(digests), &ag.executorDigests) != nil {
+		return "", ag, errMissionUnauthorized
+	}
+	if err = getExecutionGrant(tx, &ag); err != nil {
 		return "", ag, errMissionUnauthorized
 	}
 	return sid, ag, nil
@@ -269,6 +288,9 @@ func (a *App) missionView(tx *sql.Tx, sid string, owner bool) (MissionView, erro
 	}
 	for i := range v.Loops {
 		l := &v.Loops[i]
+		if e := tx.QueryRow("SELECT agent_id FROM mission_managed_loops WHERE loop_id=?", l.ID).Scan(&l.ManagedAgentID); e != nil && !errors.Is(e, sql.ErrNoRows) {
+			return v, e
+		}
 		rows, err = tx.Query("SELECT id,loop_id,started,finished,source,dry,status,'' AS output,version,executor,executor_digest,exit_code FROM runs WHERE loop_id=? ORDER BY rowid DESC LIMIT 10", l.ID)
 		if err != nil {
 			return v, err
@@ -359,6 +381,15 @@ func (a *App) missionView(tx *sql.Tx, sid string, owner bool) (MissionView, erro
 		err = rows.Err()
 		rows.Close()
 	}
+	if err != nil {
+		return v, err
+	}
+	for i := range v.Agents {
+		if err = getExecutionGrant(tx, &v.Agents[i]); err != nil {
+			return v, err
+		}
+	}
+	v.LiveBindings, err = bindingsFor(tx, sid)
 	return v, err
 }
 func (d loopDefinition) asLoop(sid string) Loop {
@@ -506,6 +537,13 @@ func (a *App) resolveProposal(tx *sql.Tx, sid, pid string, apply bool) (MissionP
 			if p.Action == "pause" {
 				res, err = tx.Exec("UPDATE loops SET enabled=0,dry=1,next_run=NULL,version=version+1 WHERE system_id=? AND id=? AND version=? AND NOT EXISTS(SELECT 1 FROM runs WHERE loop_id=? AND status='running')", sid, p.LoopID, p.ExpectedVersion, p.LoopID)
 			} else {
+				var active int
+				if err = tx.QueryRow("SELECT COUNT(*) FROM mission_live_bindings WHERE loop_id=? AND status='active'", p.LoopID).Scan(&active); err != nil {
+					return p, err
+				}
+				if active != 0 {
+					return p, errMissionConflict
+				}
 				l := p.Definition.asLoop(sid)
 				if err = a.validateLoop(&l); err != nil {
 					return p, err
@@ -515,6 +553,8 @@ func (a *App) resolveProposal(tx *sql.Tx, sid, pid string, apply bool) (MissionP
 			if err == nil {
 				if n, _ := res.RowsAffected(); n != 1 {
 					err = errMissionConflict
+				} else if p.Action == "pause" {
+					_, err = tx.Exec("UPDATE mission_live_bindings SET status='paused',held_reason='explicit pause',updated_at=? WHERE loop_id=? AND NOT EXISTS(SELECT 1 FROM mission_live_uncertainty WHERE loop_id=?)", now(), p.LoopID, p.LoopID)
 				}
 			}
 		}
@@ -633,6 +673,11 @@ func (a *App) agentRoute(w http.ResponseWriter, r *http.Request) {
 		if err = decode(w, r, &in); err == nil {
 			result, err = a.manageDraft(tx, sid, ag, in)
 		}
+	case r.Method == "POST" && len(p) == 5 && p[2] == "loops" && p[4] == "activate":
+		var in activationInput
+		if err = decode(w, r, &in); err == nil {
+			result, err = a.activateDraft(tx, sid, ag, p[3], in)
+		}
 	case r.Method == "POST" && len(p) == 5 && p[2] == "loops" && p[4] == "dry-run":
 		var in struct{}
 		if err = decode(w, r, &in); err == nil {
@@ -668,7 +713,7 @@ func (a *App) ownerMissionRoute(w http.ResponseWriter, r *http.Request, p []stri
 			missionError(w, err)
 			return
 		}
-		send(w, 201, map[string]any{"id": ag.ID, "name": ag.Name, "token": token, "expires_at": ag.ExpiresAt, "executors": ag.Executors, "can_manage_draft_loops": ag.CanManageDraftLoops, "max_loops": ag.MaxLoops, "min_interval_minutes": ag.MinIntervalMinutes})
+		send(w, 201, map[string]any{"id": ag.ID, "name": ag.Name, "token": token, "expires_at": ag.ExpiresAt, "executors": ag.Executors, "can_manage_draft_loops": ag.CanManageDraftLoops, "max_loops": ag.MaxLoops, "min_interval_minutes": ag.MinIntervalMinutes, "allow_execute": ag.AllowExecute, "max_real_runs_per_day": ag.MaxRealRunsPerDay})
 		return
 	}
 	// Apply shares the same DB transaction and version guard as scheduler claims.
@@ -691,7 +736,17 @@ func (a *App) ownerMissionRoute(w http.ResponseWriter, r *http.Request, p []stri
 		var res sql.Result
 		res, err = tx.Exec("UPDATE mission_agents SET revoked_at=COALESCE(revoked_at,?) WHERE system_id=? AND id=?", now(), sid, p[4])
 		err = affected(res, err)
+		if err == nil {
+			err = holdLiveGrant(tx, p[4], "agent grant revoked")
+		}
 		result = map[string]string{"id": p[4]}
+	case len(p) == 6 && p[3] == "loops" && p[5] == "takeover" && r.Method == "POST":
+		var in struct {
+			ExpectedVersion int `json:"expected_version"`
+		}
+		if err = decode(w, r, &in); err == nil {
+			result, err = takeoverLiveLoop(tx, sid, p[4], in.ExpectedVersion)
+		}
 	case len(p) == 6 && p[3] == "proposals" && r.Method == "POST" && (p[5] == "apply" || p[5] == "reject"):
 		var in struct{}
 		if err = decode(w, r, &in); err == nil {
@@ -736,7 +791,7 @@ func (a *App) checkDirect(tx *sql.Tx, sid string, ag MissionAgent, in proposalIn
 			return sql.ErrNoRows
 		}
 		var n int
-		if err := tx.QueryRow("SELECT COUNT(*) FROM mission_managed_loops m JOIN loops l ON l.id=m.loop_id WHERE m.agent_id=? AND l.system_id=? AND l.id=? AND l.enabled=0 AND l.dry=1", ag.ID, sid, in.LoopID).Scan(&n); err != nil {
+		if err := tx.QueryRow("SELECT COUNT(*) FROM mission_managed_loops m JOIN loops l ON l.id=m.loop_id WHERE m.agent_id=? AND l.system_id=? AND l.id=? AND ((l.enabled=0 AND l.dry=1) OR (?='pause' AND EXISTS(SELECT 1 FROM mission_live_bindings b WHERE b.loop_id=l.id AND b.agent_id=m.agent_id AND b.status='active')))", ag.ID, sid, in.LoopID, in.Action).Scan(&n); err != nil {
 			return err
 		}
 		if n != 1 {
@@ -770,6 +825,9 @@ func (a *App) agentDryRun(tx *sql.Tx, sid string, ag MissionAgent, lid string) (
 	l, err := scanLoop(tx.QueryRow("SELECT "+loopCols+" FROM loops WHERE system_id=? AND id=?", sid, lid))
 	if err != nil {
 		return r, err
+	}
+	if l.Enabled || !l.Dry {
+		return r, errMissionForbidden
 	}
 	e, ok := a.cfg.Executors[l.Executor]
 	if !ok || ag.executorDigests[l.Executor] != digest(e) {

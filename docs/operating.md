@@ -24,7 +24,7 @@ Combined stdout/stderr is bounded to 32 KiB plus receipt markers and persisted i
 
 ## Local access and future integrations
 
-Business API endpoints require the valid administrator session. `GET /api/state` and `GET /api/runs/{id}` read state/receipts; `POST /api/loops/{id}/run` accepts only a dry-run flag and returns a run ID. Writes require the exact same-origin header. Loopback login uses bcrypt cost 12, hashed expiring session tokens, HttpOnly/SameSite Strict cookies and per-process attempt throttling. The local HTTP cookie is not Secure.
+Owner API endpoints require the valid administrator session. The separate [scoped mission agent API](agent-api.md) and [CLI](agent-cli.md) use a one-time, expiring bearer credential and narrow grants; do not share the owner cookie. `GET /api/state` and `GET /api/runs/{id}` read state/receipts; `POST /api/loops/{id}/run` accepts only a dry-run flag and returns a run ID. Writes require the exact same-origin header. Loopback login uses bcrypt cost 12, hashed expiring session tokens, HttpOnly/SameSite Strict cookies and per-process attempt throttling. The local HTTP cookie is not Secure.
 
 For private VPS experiments use SSH tunneling to loopback. Before exposing anything to a network, independently review authentication/authorization and TLS/Secure-cookie behavior. No team identity, general MCP transport, independent alerting or production runtime is included yet. Do not put a public proxy in front of the current MVP.
 
