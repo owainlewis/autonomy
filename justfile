@@ -62,4 +62,5 @@ package-check version target="host":
     python3 scripts/package_release.py --version "$1" --target "$target" --output "$tmp/two"
     cmp "$tmp/one/"*.zip "$tmp/two/"*.zip
     cmp "$tmp/one/"*.sha256 "$tmp/two/"*.sha256
-    python3 -c 'import hashlib,pathlib,sys; p=next(pathlib.Path(sys.argv[1]).glob("*.zip")); expected=f"{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.name}\n"; assert p.with_suffix(".zip.sha256").read_text()==expected; print("Archive and SHA-256 reproducibility verified")' "$tmp/one"
+    python3 scripts/check_package_checksum.py "$tmp/one"
+    echo "Archive and checksum reproducibility verified"
