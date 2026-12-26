@@ -3,6 +3,7 @@ module github.com/owainlewis/autonomy
 go 1.26.4
 
 require (
+	go.yaml.in/yaml/v3 v3.0.6
 	golang.org/x/crypto v0.54.0
 	modernc.org/sqlite v1.40.1
 )

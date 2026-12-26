@@ -1,4 +1,4 @@
-# PROPOSED FORMAT ONLY — YAML loading/deployment is not implemented.
+# Validated by the read-only plan command; deployment is not implemented.
 apiVersion: autonomy/v1
 kind: System
 metadata:
@@ -8,6 +8,7 @@ spec:
   goal: Demonstrate a reliable execution receipt without external effects.
   loops:
     - id: synthetic-success
+      name: Synthetic success
       trigger:
         type: manual
       script:
