@@ -346,6 +346,14 @@ func readPlanState(path string) ([]System, error) {
 	if err != nil {
 		return nil, err
 	}
+	// Validate the full definitions schema even when no systems have been created.
+	rows, err = tx.QueryContext(ctx, "SELECT "+loopCols+" FROM loops LIMIT 0")
+	if err != nil {
+		return nil, err
+	}
+	if err = rows.Close(); err != nil {
+		return nil, err
+	}
 	var orphanCount int
 	if err := tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM loops WHERE NOT EXISTS (SELECT 1 FROM systems WHERE systems.id = loops.system_id)").Scan(&orphanCount); err != nil {
 		return nil, err

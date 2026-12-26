@@ -275,6 +275,9 @@ func main() {
 	addr := flag.String("listen", "127.0.0.1:8796", "loopback HTTP address")
 	config := flag.String("config", "", "operator-managed executor allowlist JSON")
 	flag.Parse()
+	if flag.NArg() != 0 {
+		log.Fatal("unexpected positional argument; use autonomy plan or server flags")
+	}
 	host, port, err := net.SplitHostPort(*addr)
 	if err != nil || net.ParseIP(host) == nil || !net.ParseIP(host).IsLoopback() {
 		log.Fatal("listen must be an explicit loopback IP and port")

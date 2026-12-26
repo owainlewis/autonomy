@@ -2,10 +2,13 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"database/sql"
 	"encoding/json"
+	"flag"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -252,6 +255,54 @@ func TestPlanRejectsWALOrphansAndFIFO(t *testing.T) {
 		}
 	case <-time.After(time.Second):
 		t.Fatal("FIFO plan blocked")
+	}
+}
+
+func TestPlanRejectsIncompleteEmptyDefinitionsSchema(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "partial.sqlite3")
+	db, e := sql.Open("sqlite", path)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if _, e = db.Exec("CREATE TABLE systems(id TEXT, name TEXT, goal TEXT, description TEXT); CREATE TABLE loops(system_id TEXT)"); e != nil {
+		t.Fatal(e)
+	}
+	if e = db.Close(); e != nil {
+		t.Fatal(e)
+	}
+	before, e := os.ReadFile(path)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if _, e = readPlanState(path); e == nil {
+		t.Fatal("partial loops definition table accepted")
+	}
+	after, e := os.ReadFile(path)
+	if e != nil || !bytes.Equal(before, after) {
+		t.Fatal("database changed")
+	}
+}
+
+func TestPlanRejectsUnknownCommand(t *testing.T) {
+	const marker = "AUTONOMY_TEST_UNKNOWN_COMMAND"
+	if os.Getenv(marker) == "1" {
+		flag.CommandLine = flag.NewFlagSet("autonomy", flag.ExitOnError)
+		os.Args = []string{"autonomy", "-db", "unexpected.sqlite3", "-listen", "127.0.0.1:0", "pla"}
+		main()
+		os.Exit(0)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	dir := t.TempDir()
+	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestPlanRejectsUnknownCommand$")
+	cmd.Env = append(os.Environ(), marker+"=1")
+	cmd.Dir = dir
+	out, e := cmd.CombinedOutput()
+	if e == nil || !bytes.Contains(out, []byte("unexpected positional argument")) {
+		t.Fatalf("unrecognized CLI fell through: %v %s", e, out)
+	}
+	if _, e = os.Stat(filepath.Join(dir, "unexpected.sqlite3")); !os.IsNotExist(e) {
+		t.Fatal("unknown command created database")
 	}
 }
 
