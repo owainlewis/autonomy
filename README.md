@@ -37,7 +37,7 @@ Once you have an approved binary archive, the same run command works without Go 
 
 Read the [product vision](vision.md) for the goals and the near-term success criteria.
 
-**Code-first, UI-operated.** Version systems, triggers, scripts, prompts, authority and evaluation in Git; reconcile one deployed revision with the interface, and make drift visible. YAML deployment, independent missed-run/failure alerts, scoped agent identities, team access and an authenticated manager API/MCP adapter are roadmap work, not current features.
+**Code-first, UI-operated.** Version systems, triggers, scripts, prompts, authority and evaluation in Git; reconcile one deployed revision with the interface, and make drift visible. Read-only YAML planning validates desired definitions and previews drift; YAML deployment, independent missed-run/failure alerts, scoped agent identities, team access and an authenticated manager API/MCP adapter are roadmap work, not current features.
 
 Use deterministic software where it can reliably do the work and agents where contextual judgement helps. A zero exit code is execution evidence, not proof of a valuable business outcome. Keep the operating loop and its improvement loop distinct; measure quality, recovery, cost and human review time.
 
