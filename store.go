@@ -65,6 +65,10 @@ func (a *App) init() error {
 	}
 	defer tx.Rollback()
 	// Interrupted agent-bound runs remain held; no automatic replay.
+	if _, err = tx.Exec("INSERT OR IGNORE INTO mission_live_uncertainty(loop_id,detected_at,reason) SELECT b.loop_id,?, 'interrupted run; verify before owner takeover' FROM mission_live_bindings b JOIN runs r ON r.loop_id=b.loop_id WHERE r.status='running'", now()); err != nil {
+		return err
+	}
+
 	if _, err = tx.Exec("UPDATE mission_live_bindings SET status='held',held_reason='interrupted run; verify before reactivation',updated_at=? WHERE loop_id IN (SELECT loop_id FROM runs WHERE status='running')", now()); err != nil {
 		return err
 	}

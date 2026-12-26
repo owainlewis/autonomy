@@ -554,7 +554,7 @@ func (a *App) resolveProposal(tx *sql.Tx, sid, pid string, apply bool) (MissionP
 				if n, _ := res.RowsAffected(); n != 1 {
 					err = errMissionConflict
 				} else if p.Action == "pause" {
-					_, err = tx.Exec("UPDATE mission_live_bindings SET status='paused',held_reason='explicit pause',updated_at=? WHERE loop_id=?", now(), p.LoopID)
+					_, err = tx.Exec("UPDATE mission_live_bindings SET status='paused',held_reason='explicit pause',updated_at=? WHERE loop_id=? AND NOT EXISTS(SELECT 1 FROM mission_live_uncertainty WHERE loop_id=?)", now(), p.LoopID, p.LoopID)
 				}
 			}
 		}

@@ -297,7 +297,10 @@ func (a *App) finish(r Run, e Executor) Run {
 		if r.Status == "interrupted" || r.Status == "timed-out" {
 			_, err = tx.Exec("UPDATE loops SET enabled=0,next_run=NULL WHERE id=?", r.LoopID)
 			if err == nil {
-				_, err = tx.Exec("UPDATE mission_live_bindings SET status='held',held_reason='uncertain interrupted or timed-out run',updated_at=? WHERE loop_id=? AND status='active'", now(), r.LoopID)
+				_, err = tx.Exec("INSERT OR IGNORE INTO mission_live_uncertainty(loop_id,detected_at,reason) SELECT loop_id,?,'uncertain interrupted or timed-out run; owner review required' FROM mission_live_bindings WHERE loop_id=?", now(), r.LoopID)
+				if err == nil {
+					_, err = tx.Exec("UPDATE mission_live_bindings SET status='held',held_reason='uncertain interrupted or timed-out run; owner review required',updated_at=? WHERE loop_id=?", now(), r.LoopID)
+				}
 			}
 			if err == nil {
 				_, err = tx.Exec("UPDATE loops SET dry=1 WHERE id=? AND id IN (SELECT loop_id FROM mission_live_bindings WHERE status='held')", r.LoopID)

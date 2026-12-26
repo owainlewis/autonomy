@@ -271,6 +271,16 @@ func TestLiveGrantExpiryDriftAndCrashRecovery(t *testing.T) {
 	if status != "interrupted" {
 		t.Fatal(status)
 	}
+	// Uncertain effects must not be admitted again under the old grant.
+	activation(t, a, token, draft, "uncertain-retry", l.Version, 409)
+	pause := map[string]any{"request_id": "uncertain-pause", "action": "pause", "loop_id": draft, "expected_version": l.Version}
+	mustStatus(t, agentReq(a, "POST", "/api/agent/loops", token, pause, ""), 200)
+	l, b = readLive(t, a, draft)
+	if b.Status != "held" || !b.ReviewRequired {
+		t.Fatal("pause erased uncertain hold")
+	}
+	activation(t, a, token, draft, "uncertain-after-pause", l.Version, 409)
+
 	// No silent reactivation; expired grants hold future eligible loops before due.
 	another := liveDraft(t, a, token, "new")
 	activation(t, a, token, another, "new-activate", 1, 200)
@@ -324,5 +334,44 @@ func TestLiveGrantPauseEditReactivateAndExpiryDoesNotCancelOwnerWork(t *testing.
 	}
 	if err := a.remove("loops", lid); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestLiveGrantTimeoutRequiresOwnerReviewEvenAfterPause(t *testing.T) {
+	a, _, _ := testApp(t)
+	defer a.close()
+	e := a.cfg.Executors["success"]
+	e.Args = []string{"-c", "/bin/sleep 2"}
+	e.TimeoutSeconds = 1
+	a.cfg.Executors["success"] = e
+	sid := newMission(t, a, "Timeout")
+	_, token := liveGrant(t, a, sid, 1, 5)
+	lid := liveDraft(t, a, token, "create")
+	activation(t, a, token, lid, "activate", 1, 200)
+	dueLive(t, a, lid)
+	r, exec, err := a.claim(lid, "schedule", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r = a.finish(r, exec)
+	if r.Status != "timed-out" {
+		t.Fatal(r)
+	}
+	l, b := readLive(t, a, lid)
+	if !b.ReviewRequired || b.Status != "held" || l.Enabled || !l.Dry {
+		t.Fatal(l, b)
+	}
+	activation(t, a, token, lid, "retry", l.Version, 409)
+	mustStatus(t, agentReq(a, "POST", "/api/agent/loops", token, map[string]any{"request_id": "pause", "action": "pause", "loop_id": lid, "expected_version": l.Version}, ""), 200)
+	l, b = readLive(t, a, lid)
+	if !b.ReviewRequired || b.Status != "held" {
+		t.Fatal(l, b)
+	}
+	activation(t, a, token, lid, "retry-after-pause", l.Version, 409)
+	mustStatus(t, request(t, a, "POST", "/api/missions/"+sid+"/loops/"+lid+"/takeover", map[string]int{"expected_version": l.Version}, true), 200)
+	activation(t, a, token, lid, "retry-after-owner-takeover", l.Version+1, 403)
+	r, err = scanRun(a.db.QueryRow("SELECT "+runCols+" FROM runs WHERE id=?", r.ID))
+	if err != nil || r.Status != "timed-out" {
+		t.Fatal("receipt lost", r, err)
 	}
 }
