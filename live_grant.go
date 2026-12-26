@@ -159,6 +159,16 @@ func (a *App) activateDraft(tx *sql.Tx, sid string, ag MissionAgent, lid string,
 // Check an agent-bound admission under the same transaction as the existing
 // scheduler claim. Never reinterpret a missing/revoked grant as owner authority.
 func (a *App) liveAdmission(tx *sql.Tx, l Loop, source string, dry bool, e Executor, exists, promptDrift bool) (string, string, error) {
+	// Owner Run Now may not implicitly take ownership of an agent draft.
+	if source != "schedule" && !dry {
+		var managed int
+		if err := tx.QueryRow("SELECT COUNT(*) FROM mission_managed_loops WHERE loop_id=?", l.ID).Scan(&managed); err != nil {
+			return "", "", err
+		}
+		if managed != 0 {
+			return "", "", errMissionForbidden
+		}
+	}
 	b, err := bindingFrom(tx.QueryRow("SELECT "+liveBindingCols+" FROM mission_live_bindings WHERE loop_id=?", l.ID))
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", "", nil
