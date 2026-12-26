@@ -15,4 +15,4 @@ The optional Python helper generates absolute paths for your local checkout; it 
 - **Synthetic failure:** writes an error and exits 7.
 - **Synthetic stream:** prints one line, waits, then prints another line, so the UI can show incremental output before exit.
 
-[Optional agent connectivity](agent/README.md) uses an already installed/authenticated CLI with a fixed PONG prompt; it is not enabled by the starter config. [Proposed system YAML](system.proposed.yaml) is not executable or importable yet.
+[Optional agent connectivity](agent/README.md) uses an already installed/authenticated CLI with a fixed PONG prompt; it is not enabled by the starter config. [Example system YAML](system.proposed.yaml) supports read-only validation/planning; it cannot be imported or executed yet. See the operating guide.

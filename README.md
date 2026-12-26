@@ -14,12 +14,14 @@ A **system** owns a durable goal. Its **loops** perform independently triggered 
 
 The current MVP is a self-hosted, single Go binary with an embedded UI and SQLite. No external database, queue or frontend server is required.
 
-Build on macOS or Linux with Go (see `go.mod` for the required version):
+Build on macOS or Linux with Go (see `go.mod` for the required version). With [just](https://github.com/casey/just) installed:
 
 ```sh
-CGO_ENABLED=0 go build -trimpath -o autonomy .
+just build
 ./autonomy -config config.example.json
 ```
+
+Without just, the equivalent build is `CGO_ENABLED=0 go build -trimpath -o autonomy .`.
 
 Open **[http://127.0.0.1:8796](http://127.0.0.1:8796)**, create your local administrator account, and start with a dry run. The starter configuration uses harmless local commands; no AI provider credentials are required. New loops are paused and dry-run by default; create your first system from the empty workspace.
 
@@ -37,7 +39,7 @@ Once you have an approved binary archive, the same run command works without Go 
 
 Read the [product vision](vision.md) for the goals and the near-term success criteria.
 
-**Code-first, UI-operated.** Version systems, triggers, scripts, prompts, authority and evaluation in Git; reconcile one deployed revision with the interface, and make drift visible. YAML deployment, independent missed-run/failure alerts, scoped agent identities, team access and an authenticated manager API/MCP adapter are roadmap work, not current features.
+**Code-first, UI-operated.** Version systems, triggers, scripts, prompts, authority and evaluation in Git; reconcile one deployed revision with the interface, and make drift visible. Read-only YAML planning validates desired definitions and previews drift; YAML deployment, independent missed-run/failure alerts, scoped agent identities, team access and an authenticated manager API/MCP adapter are roadmap work, not current features.
 
 Use deterministic software where it can reliably do the work and agents where contextual judgement helps. A zero exit code is execution evidence, not proof of a valuable business outcome. Keep the operating loop and its improvement loop distinct; measure quality, recovery, cost and human review time.
 
@@ -45,6 +47,7 @@ Use deterministic software where it can reliably do the work and agents where co
 
 - [Runnable local examples](examples/README.md): success, failure and incremental output scripts; optional bounded agent connectivity.
 - [Operating guide](docs/operating.md): script configuration, prompt templates, execution boundaries and local/VPS considerations.
+- [Independent health watchdog](docs/health.md): read-only checks for missed schedules, failed/stale receipts and unknown database state.
 - [Contributing](CONTRIBUTING.md): run `just check` before a pull request.
 - [Security](SECURITY.md): threat model, limitations and reporting.
 

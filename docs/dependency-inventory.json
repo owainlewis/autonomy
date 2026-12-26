@@ -38,6 +38,14 @@
       ]
     },
     {
+      "module": "go.yaml.in/yaml/v3",
+      "version": "v3.0.6",
+      "noticeFiles": [
+        "LICENSE",
+        "NOTICE"
+      ]
+    },
+    {
       "module": "golang.org/x/crypto",
       "version": "v0.54.0",
       "noticeFiles": [

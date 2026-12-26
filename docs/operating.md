@@ -30,4 +30,15 @@ For private VPS experiments use SSH tunneling to loopback. Before exposing anyth
 
 ## Proposed code-first configuration
 
-[Example YAML](../examples/system.proposed.yaml) is a design illustration only. Today editable system/loop definitions are SQLite state and the operator JSON is the actual executor allowlist. Future deployment should reconcile one versioned system definition from Git, record deployed revision, and prevent conflicting editable sources of truth. Secret references must resolve through an authorized store, never raw YAML values.
+[Example YAML](../examples/system.proposed.yaml) supports a read-only plan against the operator-configured executor allowlist. From a source checkout:
+
+```sh
+python3 examples/configure.py > /tmp/autonomy-examples.json
+go run . plan -spec examples/system.proposed.yaml -config /tmp/autonomy-examples.json
+```
+
+Add `-db /path/to/existing.sqlite3` to compare existing definitions in a read-only transaction with a three-second query deadline. Use a stable rollback-journal database or snapshot; WAL databases are rejected before opening SQLite to avoid creating sidecars; do not switch journal modes concurrently. Omit it to plan against empty state. The command does not create a database, start a scheduler, inspect run logs, execute scripts, change definitions, or apply the plan. It reports the SHA-256 of the requested spec bytes (not a deployed revision), stable system and namespaced loop IDs, create/unchanged/review-update actions and the names of differing fields. Existing unmatched loops inside a matched system are preserved; name/ID collisions are called out, not adopted. Changes to permissions or dry-run state require review, never silent activation.
+
+A plan requires one strict `autonomy/v1` System, unique lowercase slug IDs and loop names, known manual or interval-scheduled triggers, configured script references, nonempty authority/evaluation, and explicit `enabled: false` / `dryRun: true`. Arbitrary command paths or arguments, unknown fields, noncanonical scalar types, custom tags, aliases, and nonempty secret references are rejected. Actual executor paths and credentials remain operator configuration. Do not place sensitive material in versioned specs.
+
+Today editable definitions are still SQLite state. Applying a plan, deployed revision tracking, Git reconciliation, protected ownership and rollback remain future work; the plan is not a deployment. Secret references must eventually resolve through an authorized store, never raw YAML values.

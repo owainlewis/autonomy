@@ -142,7 +142,7 @@ func loadPrompt(e *Executor) error {
 	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 		return errors.New("prompt file must be within working directory")
 	}
-	f, err := os.Open(path)
+	f, err := openRegularRead(path)
 	if err != nil {
 		return errors.New("prompt file unavailable")
 	}
@@ -160,12 +160,32 @@ func loadPrompt(e *Executor) error {
 	e.PromptTemplate = string(b)
 	return nil
 }
+
+// Regular files only; O_NONBLOCK avoids hanging if a path is replaced with
+// a FIFO between the metadata check and open.
+func openRegularRead(path string) (*os.File, error) {
+	info, err := os.Stat(path)
+	if err != nil || !info.Mode().IsRegular() {
+		return nil, errors.New("input must be an existing regular file")
+	}
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, err
+	}
+	info, err = f.Stat()
+	if err != nil || !info.Mode().IsRegular() {
+		f.Close()
+		return nil, errors.New("input must be a regular file")
+	}
+	return f, nil
+}
+
 func loadConfig(path string) (Config, error) {
 	cfg := Config{Executors: map[string]Executor{}}
 	if path == "" {
 		return cfg, nil
 	}
-	f, err := os.Open(path)
+	f, err := openRegularRead(path)
 	if err != nil {
 		return cfg, err
 	}
@@ -245,10 +265,47 @@ func (a *App) runScheduler() {
 	}
 }
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "plan" {
+		if err := runPlan(os.Args[2:], os.Stdout); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 	dbPath := flag.String("db", "autonomy-go.sqlite3", "SQLite database path")
 	addr := flag.String("listen", "127.0.0.1:8796", "loopback HTTP address")
 	config := flag.String("config", "", "operator-managed executor allowlist JSON")
+	health := flag.Bool("health", false, "read-only independent receipt and schedule health check; does not start the app")
+	healthJSON := flag.Bool("health-json", false, "emit health report as JSON")
+	healthGrace := flag.Duration("health-grace", 2*time.Minute, "scheduled occurrence grace period")
+	healthStale := flag.Duration("health-stale-after", 65*time.Minute, "maximum age of running receipt")
 	flag.Parse()
+	if *health {
+		if flag.NArg() != 0 || *healthGrace < 0 || *healthStale <= 0 {
+			fmt.Fprintln(os.Stderr, "Invalid health arguments: grace must be nonnegative, stale age positive.")
+			os.Exit(2)
+		}
+		r := readHealth(*dbPath, time.Now(), *healthGrace, *healthStale)
+		if err := writeHealth(os.Stdout, r, *healthJSON); err != nil {
+			os.Exit(2)
+		}
+		os.Exit(r.exitCode())
+	}
+	// Do not accidentally start a scheduler when a watchdog-specific flag was
+	// supplied without selecting health mode.
+	healthOnly := false
+	flag.Visit(func(f *flag.Flag) {
+		if strings.HasPrefix(f.Name, "health-") {
+			healthOnly = true
+		}
+	})
+	if healthOnly {
+		fmt.Fprintln(os.Stderr, "Health flags require -health; no app started.")
+		os.Exit(2)
+	}
+	if flag.NArg() != 0 {
+		fmt.Fprintln(os.Stderr, "unexpected positional argument; no app started. Use autonomy plan or -health for read-only checks.")
+		os.Exit(2)
+	}
 	host, port, err := net.SplitHostPort(*addr)
 	if err != nil || net.ParseIP(host) == nil || !net.ParseIP(host).IsLoopback() {
 		log.Fatal("listen must be an explicit loopback IP and port")
