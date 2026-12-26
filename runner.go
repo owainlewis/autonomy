@@ -307,6 +307,19 @@ func (a *App) finish(r Run, e Executor) Run {
 			}
 
 		}
+		// A failed real grant-admitted command may already have had effects.
+		// Never retry that grant automatically; legacy owner schedules retain
+		// their existing behavior because only admitted agent runs match.
+		if err == nil && r.Status == "failed" && !r.Dry {
+			reason := "failed scheduled command; effects unverified; owner review required"
+			_, err = tx.Exec("INSERT OR IGNORE INTO mission_live_uncertainty(loop_id,detected_at,reason) SELECT b.loop_id,?,? FROM mission_live_bindings b JOIN mission_live_admissions a ON a.agent_id=b.agent_id AND a.run_id=? WHERE b.loop_id=?", t, reason, r.ID, r.LoopID)
+			if err == nil {
+				_, err = tx.Exec("UPDATE mission_live_bindings SET status='held',held_reason=?,updated_at=? WHERE loop_id=? AND EXISTS(SELECT 1 FROM mission_live_admissions WHERE run_id=?)", reason, t, r.LoopID, r.ID)
+			}
+			if err == nil {
+				_, err = tx.Exec("UPDATE loops SET enabled=0,dry=1,next_run=NULL WHERE id=? AND EXISTS(SELECT 1 FROM mission_live_admissions WHERE run_id=?)", r.LoopID, r.ID)
+			}
+		}
 		if err == nil {
 			_, err = tx.Exec("UPDATE runs SET status=?,output=?,finished=?,exit_code=? WHERE id=? AND status='running'", r.Status, r.Output, t, r.ExitCode, r.ID)
 		}

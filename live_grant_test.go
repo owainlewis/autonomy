@@ -375,3 +375,60 @@ func TestLiveGrantTimeoutRequiresOwnerReviewEvenAfterPause(t *testing.T) {
 		t.Fatal("receipt lost", r, err)
 	}
 }
+
+func TestLiveGrantNonzeroFailureHoldsWithoutRetryAndLegacyUnchanged(t *testing.T) {
+	a, _, _ := testApp(t)
+	defer a.close()
+	e := a.cfg.Executors["success"]
+	e.Args = []string{"-c", "printf 'partial fixture effect' > partial-marker; exit 7"}
+	a.cfg.Executors["success"] = e
+	sid := newMission(t, a, "Failed effect")
+	ag, token := liveGrant(t, a, sid, 1, 5)
+	lid := liveDraft(t, a, token, "draft")
+	activation(t, a, token, lid, "activate", 1, 200)
+	dueLive(t, a, lid)
+	r, exec, err := a.claim(lid, "schedule", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r = a.finish(r, exec)
+	if r.Status != "failed" || r.ExitCode == nil || *r.ExitCode != 7 {
+		t.Fatal(r)
+	}
+	l, b := readLive(t, a, lid)
+	if l.Enabled || !l.Dry || !b.ReviewRequired || b.Status != "held" {
+		t.Fatalf("failed execution did not hold: %+v %+v", l, b)
+	}
+	activation(t, a, token, lid, "retry", l.Version, 409)
+	if _, _, err = a.claim(lid, "schedule", false); err == nil {
+		t.Fatal("automatic retry permitted")
+	}
+	var n int
+	a.db.QueryRow("SELECT COUNT(*) FROM mission_live_admissions WHERE agent_id=? AND run_id=?", ag, r.ID).Scan(&n)
+	if n != 1 {
+		t.Fatal("admission lost")
+	}
+	mustStatus(t, request(t, a, "POST", "/api/missions/"+sid+"/loops/"+lid+"/takeover", map[string]int{"expected_version": l.Version}, true), 200)
+	r, err = scanRun(a.db.QueryRow("SELECT "+runCols+" FROM runs WHERE id=?", r.ID))
+	if err != nil || r.Status != "failed" {
+		t.Fatal(r, err)
+	}
+	// Ordinary owner-controlled schedules retain original failure behavior.
+	legacy, err := a.loopSave(Loop{SystemID: sid, Name: "Legacy", Trigger: "schedule", Interval: 5, Executor: "success", Enabled: true, Dry: false}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dueLive(t, a, legacy)
+	r, exec, err = a.claim(legacy, "schedule", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r = a.finish(r, exec)
+	if r.Status != "failed" {
+		t.Fatal(r)
+	}
+	legacyLoop, err := scanLoop(a.db.QueryRow("SELECT "+loopCols+" FROM loops WHERE id=?", legacy))
+	if err != nil || !legacyLoop.Enabled || legacyLoop.Next == nil {
+		t.Fatal("legacy scheduling changed", legacyLoop, err)
+	}
+}
