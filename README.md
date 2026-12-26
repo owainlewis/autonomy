@@ -47,6 +47,7 @@ Use deterministic software where it can reliably do the work and agents where co
 
 - [Runnable local examples](examples/README.md): success, failure and incremental output scripts; optional bounded agent connectivity.
 - [Operating guide](docs/operating.md): script configuration, prompt templates, execution boundaries and local/VPS considerations.
+- [Independent health watchdog](docs/health.md): read-only checks for missed schedules, failed/stale receipts and unknown database state.
 - [Contributing](CONTRIBUTING.md): run `just check` before a pull request.
 - [Security](SECURITY.md): threat model, limitations and reporting.
 
