@@ -6,7 +6,7 @@ from pathlib import Path
 import re
 import zipfile
 
-from package_release import FILES, TARGETS
+from package_release import FILES, ROOT, TARGETS
 
 
 def validate_identity(version, revision):
@@ -37,6 +37,12 @@ def verify_candidate(directory, version, revision):
             names = archive.namelist()
             if len(names) != len(set(names)) or set(names) != set(FILES) | {"autonomy", "manifest.json"}:
                 raise ValueError(f"unexpected or duplicate archive entry for {target}")
+            for name in names:
+                expected_mode = 0o100755 if name == "autonomy" or name.endswith(".sh") else 0o100644
+                if archive.getinfo(name).external_attr >> 16 != expected_mode:
+                    raise ValueError(f"unexpected archive file mode for {target}: {name}")
+                if name in FILES and archive.read(name) != (ROOT / name).read_bytes():
+                    raise ValueError(f"packaged source differs from reviewed checkout for {target}: {name}")
             manifest = json.loads(archive.read("manifest.json"))
             expected_manifest = {"version": version, "revision": revision, "target": target,
                                  "binary_sha256": hashlib.sha256(archive.read("autonomy")).hexdigest(),

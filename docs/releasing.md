@@ -4,7 +4,7 @@ The public download pipeline is not yet active. The manual **Release candidate**
 
 ## Build and verify
 
-Run the workflow on main, providing an unused version and the full reviewed main SHA. It checks the matching successful push CI run, rejects existing release versions, builds each target twice, and verifies the complete four-archive set against its checksums and manifest. Re-running an unpublished candidate is allowed; overwriting a released version or moving its tag is not.
+Run the workflow on main, providing an unused version and the full reviewed main SHA. It checks the matching successful push CI run, rejects existing release versions, builds each target twice, and verifies the complete four-archive set against its checksums, manifest, archive file modes and reviewed source files. Re-running an unpublished candidate is allowed; overwriting a released version or moving its tag is not.
 
 The optional **attest** input creates public keyless [GitHub/Sigstore build provenance](https://docs.github.com/en/actions/how-tos/secure-your-work/use-artifact-attestations/use-artifact-attestations) for the verified archives. It is off by default. These attestations prove the workflow and source of the archive bytes, not OS code signing, notarization, code safety, or release approval. No personal signing keys are needed or stored. Candidates without provenance cannot be promoted under the proposed release policy.
 

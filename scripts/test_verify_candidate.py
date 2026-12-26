@@ -43,13 +43,32 @@ class CandidateTest(unittest.TestCase):
             manifest = {"version": self.version, "revision": "b" * 40, "target": TARGETS[0],
                         "binary_sha256": hashlib.sha256(b"fixture").hexdigest(), "signing": "unsigned"}
             with zipfile.ZipFile(archive_path) as archive:
-                payload = {name: archive.read(name) for name in archive.namelist()}
-            payload["manifest.json"] = json.dumps(manifest).encode()
+                payload = [(info, archive.read(info.filename)) for info in archive.infolist()]
             with zipfile.ZipFile(archive_path, "w") as archive:
-                for name, data in payload.items():
-                    archive.writestr(name, data)
+                for info, data in payload:
+                    archive.writestr(info, json.dumps(manifest).encode() if info.filename == "manifest.json" else data)
             archive_path.with_suffix(".zip.sha256").write_text(f"{hashlib.sha256(archive_path.read_bytes()).hexdigest()}  {archive_path.name}\n")
             with self.assertRaises(ValueError):
+                verify_candidate(directory, self.version, self.revision)
+            archive_path.write_bytes(original)
+            with zipfile.ZipFile(archive_path) as archive:
+                payload = [(info, archive.read(info.filename)) for info in archive.infolist()]
+            with zipfile.ZipFile(archive_path, "w") as archive:
+                for info, data in payload:
+                    archive.writestr(info, b"modified source" if info.filename == "README.md" else data)
+            archive_path.with_suffix(".zip.sha256").write_text(f"{hashlib.sha256(archive_path.read_bytes()).hexdigest()}  {archive_path.name}\n")
+            with self.assertRaisesRegex(ValueError, "packaged source differs"):
+                verify_candidate(directory, self.version, self.revision)
+            archive_path.write_bytes(original)
+            with zipfile.ZipFile(archive_path) as archive:
+                payload = [(info, archive.read(info.filename)) for info in archive.infolist()]
+            with zipfile.ZipFile(archive_path, "w") as archive:
+                for info, data in payload:
+                    if info.filename == "autonomy":
+                        info.external_attr = 0o100644 << 16
+                    archive.writestr(info, data)
+            archive_path.with_suffix(".zip.sha256").write_text(f"{hashlib.sha256(archive_path.read_bytes()).hexdigest()}  {archive_path.name}\n")
+            with self.assertRaisesRegex(ValueError, "file mode"):
                 verify_candidate(directory, self.version, self.revision)
             archive_path.unlink()
             with self.assertRaises(ValueError):
