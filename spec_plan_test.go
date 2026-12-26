@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -49,8 +50,19 @@ func TestSpecValidationAndStableIDs(t *testing.T) {
 	if first.Loops[0].Enabled || !first.Loops[0].Dry {
 		t.Fatal("unsafe defaults")
 	}
+	scheduled, e := parseSystemSpec([]byte(strings.Replace(testSpec, "type: manual", "type: schedule\n        intervalMinutes: 60", 1)), cfg)
+	if e != nil || scheduled.Loops[0].Interval != 60 || scheduled.Loops[0].Enabled || !scheduled.Loops[0].Dry {
+		t.Fatal("valid paused schedule rejected")
+	}
 	for _, bad := range []string{
 		strings.Replace(testSpec, "enabled: false", "enabled: true", 1),
+		strings.Replace(testSpec, "enabled: false", "enabled: off", 1),
+		strings.Replace(testSpec, "dryRun: true", "dryRun: on", 1),
+		strings.Replace(testSpec, "goal: Verify harmless receipts", "goal: 123", 1),
+		strings.Replace(testSpec, "goal: Verify harmless receipts", "goal: true", 1),
+		strings.Replace(testSpec, "goal: Verify harmless receipts", "goal: !other Verify harmless receipts", 1),
+		strings.Replace(testSpec, "type: manual", "type: schedule\n        intervalMinutes: null", 1),
+		strings.Replace(testSpec, "type: manual", "type: manual\n        intervalMinutes: 0", 1),
 		strings.Replace(testSpec, "dryRun: true", "dryRun: false", 1),
 		strings.Replace(testSpec, "      dryRun: true\n", "", 1),
 		strings.Replace(testSpec, "secretRefs: []", "secretRefs: [TOKEN]", 1),
@@ -71,6 +83,11 @@ func TestSpecValidationAndStableIDs(t *testing.T) {
 	if _, e := parseSystemSpec([]byte(duplicate), cfg); e == nil {
 		t.Fatal("duplicate loop ID accepted")
 	}
+	duplicateName := testSpec + "    - id:" + strings.Replace(strings.Split(testSpec, "    - id:")[1], "synthetic-success", "another-id", 1)
+	if _, e := parseSystemSpec([]byte(duplicateName), cfg); e == nil {
+		t.Fatal("duplicate loop name accepted")
+	}
+
 }
 
 func TestPlanReadOnlyAndDrift(t *testing.T) {
@@ -173,6 +190,68 @@ func TestPlanDatabaseLockedOrInvalid(t *testing.T) {
 	}
 	if time.Since(start) > planDBTimeout+time.Second {
 		t.Fatal("invalid DB plan exceeded time bound")
+	}
+}
+
+func TestPlanRejectsWALOrphansAndFIFO(t *testing.T) {
+	dir := t.TempDir()
+	walPath := filepath.Join(dir, "wal.sqlite3")
+	db, e := sql.Open("sqlite", walPath)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if _, e = db.Exec(schema + "PRAGMA journal_mode=WAL"); e != nil {
+		t.Fatal(e)
+	}
+	if e = db.Close(); e != nil {
+		t.Fatal(e)
+	}
+	before, e := os.ReadDir(dir)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if _, e = readPlanState(walPath); e == nil || !strings.Contains(e.Error(), "WAL") {
+		t.Fatal("WAL database not explicitly rejected")
+	}
+	after, e := os.ReadDir(dir)
+	if e != nil || len(before) != len(after) {
+		t.Fatal("WAL planning created sidecars")
+	}
+	for i := range before {
+		if before[i].Name() != after[i].Name() {
+			t.Fatal("WAL planning changed directory contents")
+		}
+	}
+	orphan := filepath.Join(dir, "orphan.sqlite3")
+	db, e = sql.Open("sqlite", orphan)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if _, e = db.Exec(schema + "PRAGMA foreign_keys=OFF"); e != nil {
+		t.Fatal(e)
+	}
+	if _, e = db.Exec("INSERT INTO loops(id,system_id,name,trigger,interval_min,executor,definition,authority,evaluation) VALUES(?,?,?,?,?,?,?,?,?)", "orphan", "missing", "Orphan", "manual", 0, "", "", "", ""); e != nil {
+		t.Fatal(e)
+	}
+	if e = db.Close(); e != nil {
+		t.Fatal(e)
+	}
+	if _, e = readPlanState(orphan); e == nil || !strings.Contains(e.Error(), "orphan") {
+		t.Fatal("orphan database not rejected")
+	}
+	fifo := filepath.Join(dir, "input.yaml")
+	if e = syscall.Mkfifo(fifo, 0600); e != nil {
+		t.Fatal(e)
+	}
+	done := make(chan error, 1)
+	go func() { done <- runPlan([]string{"-spec", fifo, "-config", "unused.json"}, &bytes.Buffer{}) }()
+	select {
+	case e = <-done:
+		if e == nil {
+			t.Fatal("FIFO accepted")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("FIFO plan blocked")
 	}
 }
 

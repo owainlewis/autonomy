@@ -12,7 +12,6 @@ import (
 	"fmt"
 	"io"
 	"net/url"
-	"os"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -26,6 +25,7 @@ const maxSpecBytes = 64 << 10
 const planDBTimeout = 3 * time.Second
 
 var specID = regexp.MustCompile(`^[a-z][a-z0-9-]{0,62}$`)
+var specInt = regexp.MustCompile(`^(0|[1-9][0-9]*)$`)
 
 type systemSpec struct {
 	APIVersion string `yaml:"apiVersion"`
@@ -46,7 +46,7 @@ type loopSpec struct {
 	Name    string `yaml:"name"`
 	Trigger struct {
 		Type     string `yaml:"type"`
-		Interval int    `yaml:"intervalMinutes"`
+		Interval *int   `yaml:"intervalMinutes"`
 	} `yaml:"trigger"`
 	Script struct {
 		Ref string `yaml:"ref"`
@@ -81,7 +81,55 @@ func stableSpecID(kind, system, loop string) string {
 
 func safeYAMLTree(n *yaml.Node, depth int, count *int) bool {
 	*count++
-	if depth > 20 || *count > 2000 || n.Anchor != "" || n.Kind == yaml.AliasNode || n.Tag == "!!merge" {
+	if depth > 20 || *count > 2000 || n.Anchor != "" || n.Kind == yaml.AliasNode {
+		return false
+	}
+	switch n.Kind {
+	case yaml.DocumentNode:
+		if n.Tag != "" {
+			return false
+		}
+	case yaml.MappingNode:
+		if n.Tag != "!!map" {
+			return false
+		}
+		for i := 0; i < len(n.Content); i += 2 {
+			key, val := n.Content[i], n.Content[i+1]
+			if key.Kind != yaml.ScalarNode || key.Tag != "!!str" {
+				return false
+			}
+			switch key.Value {
+			case "enabled", "dryRun":
+				if val.Kind != yaml.ScalarNode || val.Tag != "!!bool" || (val.Value != "true" && val.Value != "false") {
+					return false
+				}
+			case "intervalMinutes":
+				if val.Kind != yaml.ScalarNode || val.Tag != "!!int" || !specInt.MatchString(val.Value) {
+					return false
+				}
+			case "apiVersion", "kind", "id", "name", "goal", "description", "type", "ref", "definition", "authority", "evaluation":
+				if val.Kind != yaml.ScalarNode || val.Tag != "!!str" {
+					return false
+				}
+			case "metadata", "spec", "trigger", "script":
+				if val.Kind != yaml.MappingNode {
+					return false
+				}
+			case "loops", "secretRefs":
+				if val.Kind != yaml.SequenceNode {
+					return false
+				}
+			}
+		}
+	case yaml.SequenceNode:
+		if n.Tag != "!!seq" {
+			return false
+		}
+	case yaml.ScalarNode:
+		if n.Tag != "!!str" && n.Tag != "!!bool" && n.Tag != "!!int" {
+			return false
+		}
+	default:
 		return false
 	}
 	for _, child := range n.Content {
@@ -103,7 +151,7 @@ func parseSystemSpec(data []byte, cfg Config) (System, error) {
 	}
 	count := 0
 	if !safeYAMLTree(&tree, 0, &count) {
-		return result, errors.New("YAML aliases, anchors, merge keys or excessive nesting are not supported")
+		return result, errors.New("YAML spec requires canonical scalar types and no aliases, anchors, custom tags or excessive nesting")
 	}
 	var doc systemSpec
 	decoder := yaml.NewDecoder(bytes.NewReader(data))
@@ -124,12 +172,18 @@ func parseSystemSpec(data []byte, cfg Config) (System, error) {
 	}
 	result = System{ID: stableSpecID("system", doc.Metadata.ID, ""), Name: name, Goal: goal, Description: doc.Spec.Description, Loops: []Loop{}}
 	seen := map[string]bool{}
+	seenNames := map[string]bool{}
 	app := App{cfg: cfg}
 	for i, item := range doc.Spec.Loops {
 		if !specID.MatchString(item.ID) || seen[item.ID] {
 			return System{}, fmt.Errorf("loop %d has invalid or duplicate ID", i+1)
 		}
 		seen[item.ID] = true
+		name := strings.TrimSpace(item.Name)
+		if seenNames[name] {
+			return System{}, fmt.Errorf("loop %d has a duplicate name", i+1)
+		}
+		seenNames[name] = true
 		if item.Enabled == nil || *item.Enabled || item.DryRun == nil || !*item.DryRun {
 			return System{}, fmt.Errorf("loop %d must explicitly set enabled: false and dryRun: true", i+1)
 		}
@@ -139,10 +193,14 @@ func parseSystemSpec(data []byte, cfg Config) (System, error) {
 		if item.Script.Ref == "" || strings.TrimSpace(item.Authority) == "" || strings.TrimSpace(item.Evaluation) == "" {
 			return System{}, fmt.Errorf("loop %d needs script reference, authority and evaluation", i+1)
 		}
-		if item.Trigger.Type == "manual" && item.Trigger.Interval != 0 {
+		if item.Trigger.Type == "manual" && item.Trigger.Interval != nil {
 			return System{}, fmt.Errorf("loop %d manual trigger cannot include an interval", i+1)
 		}
-		l := Loop{ID: stableSpecID("loop", doc.Metadata.ID, item.ID), SystemID: result.ID, Name: item.Name, Trigger: item.Trigger.Type, Interval: item.Trigger.Interval, Executor: item.Script.Ref, Definition: item.Definition, Authority: item.Authority, Evaluation: item.Evaluation, Dry: true}
+		interval := 0
+		if item.Trigger.Interval != nil {
+			interval = *item.Trigger.Interval
+		}
+		l := Loop{ID: stableSpecID("loop", doc.Metadata.ID, item.ID), SystemID: result.ID, Name: item.Name, Trigger: item.Trigger.Type, Interval: interval, Executor: item.Script.Ref, Definition: item.Definition, Authority: item.Authority, Evaluation: item.Evaluation, Dry: true}
 		if err := app.validateLoop(&l); err != nil {
 			return System{}, fmt.Errorf("loop %d: %w", i+1, err)
 		}
@@ -241,9 +299,20 @@ func readPlanState(path string) ([]System, error) {
 	if err != nil {
 		return nil, err
 	}
-	info, err := os.Stat(abs)
-	if err != nil || !info.Mode().IsRegular() {
+	f, err := openRegularRead(abs)
+	if err != nil {
 		return nil, errors.New("database must be an existing regular file")
+	}
+	var header [20]byte
+	_, err = io.ReadFull(f, header[:])
+	f.Close()
+	if err != nil || string(header[:16]) != "SQLite format 3\x00" {
+		return nil, errors.New("invalid SQLite database header")
+	}
+	// mode=ro alone can create WAL/SHM sidecars. Reject WAL before SQLite
+	// opens the file; use a stable rollback-journal snapshot for planning.
+	if header[18] != 1 || header[19] != 1 {
+		return nil, errors.New("WAL databases require a rollback-journal snapshot for read-only planning")
 	}
 	uri := url.URL{Scheme: "file", Path: abs, RawQuery: "mode=ro"}
 	db, err := sql.Open("sqlite", uri.String())
@@ -277,6 +346,13 @@ func readPlanState(path string) ([]System, error) {
 	if err != nil {
 		return nil, err
 	}
+	var orphanCount int
+	if err := tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM loops WHERE NOT EXISTS (SELECT 1 FROM systems WHERE systems.id = loops.system_id)").Scan(&orphanCount); err != nil {
+		return nil, err
+	}
+	if orphanCount != 0 {
+		return nil, errors.New("orphan loop definitions detected; repair database before planning")
+	}
 	for i := range systems {
 		rows, err = tx.QueryContext(ctx, "SELECT "+loopCols+" FROM loops WHERE system_id=? ORDER BY id", systems[i].ID)
 		if err != nil {
@@ -308,7 +384,7 @@ func runPlan(args []string, out io.Writer) error {
 	if err := flags.Parse(args); err != nil || flags.NArg() != 0 || *specPath == "" || *configPath == "" {
 		return errors.New("usage: autonomy plan -spec system.yaml -config executors.json [-db existing.sqlite3]")
 	}
-	f, err := os.Open(*specPath)
+	f, err := openRegularRead(*specPath)
 	if err != nil {
 		return err
 	}

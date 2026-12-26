@@ -142,7 +142,7 @@ func loadPrompt(e *Executor) error {
 	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 		return errors.New("prompt file must be within working directory")
 	}
-	f, err := os.Open(path)
+	f, err := openRegularRead(path)
 	if err != nil {
 		return errors.New("prompt file unavailable")
 	}
@@ -160,12 +160,32 @@ func loadPrompt(e *Executor) error {
 	e.PromptTemplate = string(b)
 	return nil
 }
+
+// Regular files only; O_NONBLOCK avoids hanging if a path is replaced with
+// a FIFO between the metadata check and open.
+func openRegularRead(path string) (*os.File, error) {
+	info, err := os.Stat(path)
+	if err != nil || !info.Mode().IsRegular() {
+		return nil, errors.New("input must be an existing regular file")
+	}
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, err
+	}
+	info, err = f.Stat()
+	if err != nil || !info.Mode().IsRegular() {
+		f.Close()
+		return nil, errors.New("input must be a regular file")
+	}
+	return f, nil
+}
+
 func loadConfig(path string) (Config, error) {
 	cfg := Config{Executors: map[string]Executor{}}
 	if path == "" {
 		return cfg, nil
 	}
-	f, err := os.Open(path)
+	f, err := openRegularRead(path)
 	if err != nil {
 		return cfg, err
 	}
