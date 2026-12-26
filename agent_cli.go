@@ -52,7 +52,7 @@ type agentRequest struct {
 }
 
 func agentCommand(args []string, in io.Reader) (agentRequest, error) {
-	bad := errors.New("usage: autonomy agent mission | status | context list|get KEY|upsert KEY | loop list|create|edit ID|pause ID|dry-run ID | proposal list|create|edit ID|pause ID | receipt list")
+	bad := errors.New("usage: autonomy agent mission | status | context list|get KEY|upsert KEY | loop list|create|edit ID|pause ID|activate ID|dry-run ID | proposal list|create|edit ID|pause ID | receipt list")
 	get := agentRequest{method: "GET", path: "/api/agent/mission"}
 	if len(args) == 1 && (args[0] == "mission" || args[0] == "status") {
 		if args[0] == "status" {
@@ -111,6 +111,22 @@ func agentCommand(args []string, in io.Reader) (agentRequest, error) {
 	}
 	if group == "loop" && action == "dry-run" && key != "" {
 		return agentRequest{method: "POST", path: "/api/agent/loops/" + key + "/dry-run", payload: struct{}{}}, nil
+	}
+	if group == "loop" && action == "activate" && key != "" {
+		var v struct {
+			RequestID       string `json:"request_id"`
+			ExpectedVersion *int   `json:"expected_version"`
+		}
+		if e := agentInput(in, &v); e != nil {
+			return agentRequest{}, e
+		}
+		if !agentID.MatchString(v.RequestID) {
+			return agentRequest{}, errors.New("stable request_id is required")
+		}
+		if v.ExpectedVersion == nil || *v.ExpectedVersion < 1 {
+			return agentRequest{}, errors.New("current positive expected_version is required")
+		}
+		return agentRequest{method: "POST", path: "/api/agent/loops/" + key + "/activate", payload: v}, nil
 	}
 	if group != "loop" && group != "proposal" {
 		return agentRequest{}, bad
@@ -177,6 +193,11 @@ func agentProject(raw []byte, r agentRequest) ([]byte, error) {
 				return nil, errors.New("incomplete mission status")
 			}
 		}
+		// Older API-first servers have no recurring-grant bindings. Do not
+		// invent an empty state or imply they support schedule activation.
+		if bindings, ok := m["live_bindings"]; ok {
+			v["live_bindings"] = bindings
+		}
 		return json.Marshal(v)
 	}
 	var list []json.RawMessage
@@ -204,7 +225,7 @@ func agentProject(raw []byte, r agentRequest) ([]byte, error) {
 }
 
 // Only named scoped API requests, with one attempt. No cookie, proxy, redirect,
-// raw routes, arbitrary shell, live enable or client-side permission changes.
+// raw routes, arbitrary shell, manual live run or client-side grant changes.
 func runAgentCLI(ctx context.Context, args []string, in io.Reader, out io.Writer, getenv func(string) string) error {
 	r, e := agentCommand(args, in)
 	if e != nil {

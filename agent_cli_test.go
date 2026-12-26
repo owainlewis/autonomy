@@ -168,3 +168,66 @@ func TestAgentCLIRequiresCanonicalTokenAndWithholdsEscapedReflection(t *testing.
 		t.Fatal("escaped reflected token leaked")
 	}
 }
+
+func TestAgentCLIScheduledActivationScopedContract(t *testing.T) {
+	const input = `{"request_id":"activate-01","expected_version":3}`
+	for _, code := range []int{200, 401, 403, 409, 503} {
+		t.Run(http.StatusText(code), func(t *testing.T) {
+			count := 0
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				count++
+				if r.Method != "POST" || r.URL.Path != "/api/agent/loops/l1/activate" || r.Header.Get("Authorization") != "Bearer "+fixtureAgentToken || r.Header.Get("Cookie") != "" {
+					t.Error("incorrect scoped activation request")
+				}
+				b, e := io.ReadAll(r.Body)
+				if e != nil || string(b) != input {
+					t.Errorf("wrong activation JSON: %s", b)
+				}
+				w.WriteHeader(code)
+				if code == 200 {
+					io.WriteString(w, `{"action":"activate","direct":true,"status":"applied","applied_loop_id":"l1"}`)
+				} else {
+					io.WriteString(w, fixtureAgentToken)
+				}
+			}))
+			var out bytes.Buffer
+			e := runAgentCLI(context.Background(), []string{"loop", "activate", "l1"}, strings.NewReader(input), &out, fixtureAgentEnv(server.URL))
+			server.Close()
+			if count != 1 {
+				t.Fatal("activation retried")
+			}
+			if code == 200 {
+				if e != nil || !strings.Contains(out.String(), `"applied_loop_id":"l1"`) {
+					t.Fatalf("failed applied receipt: %v %s", e, out.String())
+				}
+			} else if e == nil || out.Len() != 0 || strings.Contains(e.Error(), fixtureAgentToken) {
+				t.Fatal("failed activation not held or reflected credential")
+			}
+		})
+	}
+	for _, raw := range []string{`{"request_id":"a"}`, `{"request_id":"a","expected_version":0}`, `{"request_id":"a","expected_version":null}`, `{"request_id":"a","expected_version":3,"enabled":true}`, `{"request_id":"a","expected_version":3,"dry":false}`, `{"request_id":"a","expected_version":3,"argv":["sh"]}`} {
+		if _, e := agentCommand([]string{"loop", "activate", "l1"}, strings.NewReader(raw)); e == nil {
+			t.Fatalf("accepted invalid activation: %s", raw)
+		}
+	}
+	for _, args := range [][]string{{"loop", "run", "l1"}, {"loop", "activate", "../private"}, {"proposal", "activate", "l1"}} {
+		if _, e := agentCommand(args, strings.NewReader(input)); e == nil {
+			t.Fatalf("accepted unsupported action %v", args)
+		}
+	}
+}
+
+func TestAgentCLIStatusIncludesBindingAndHeldReason(t *testing.T) {
+	const fixture = `{"system_id":"s1","name":"Synthetic","goal":"Review","contexts":[],"loops":[{"id":"l1","managed_agent_id":"a1"}],"proposals":[],"outcomes":[],"live_bindings":[{"loop_id":"l1","agent_id":"a1","authorized_version":3,"status":"held","review_required":true,"held_reason":"delivery uncertain"}]}`
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, fixture) }))
+	defer server.Close()
+	var out bytes.Buffer
+	if e := runAgentCLI(context.Background(), []string{"status"}, strings.NewReader(""), &out, fixtureAgentEnv(server.URL)); e != nil {
+		t.Fatal(e)
+	}
+	for _, want := range []string{`"managed_agent_id":"a1"`, `"live_bindings":[`, `"review_required":true`, `"held_reason":"delivery uncertain"`} {
+		if !strings.Contains(out.String(), want) {
+			t.Fatalf("missing %s", want)
+		}
+	}
+}
