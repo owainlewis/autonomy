@@ -9,6 +9,7 @@ import (
 const liveGrantSchema = `
 CREATE TABLE IF NOT EXISTS mission_execution_grants(agent_id TEXT PRIMARY KEY REFERENCES mission_agents(id) ON DELETE CASCADE,max_real_runs_per_day INTEGER NOT NULL CHECK(max_real_runs_per_day BETWEEN 1 AND 50));
 CREATE TABLE IF NOT EXISTS mission_live_bindings(loop_id TEXT PRIMARY KEY REFERENCES loops(id) ON DELETE CASCADE,agent_id TEXT NOT NULL REFERENCES mission_agents(id) ON DELETE CASCADE,authorized_version INTEGER NOT NULL,executor_digest TEXT NOT NULL,status TEXT NOT NULL CHECK(status IN ('active','paused','held')),held_reason TEXT NOT NULL DEFAULT '',updated_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS mission_live_uncertainty(loop_id TEXT PRIMARY KEY REFERENCES loops(id) ON DELETE CASCADE,detected_at INTEGER NOT NULL,reason TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS mission_live_admissions(run_id TEXT PRIMARY KEY,agent_id TEXT NOT NULL REFERENCES mission_agents(id) ON DELETE CASCADE,admitted_at INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS mission_admission_budget ON mission_live_admissions(agent_id,admitted_at);
 `
@@ -21,17 +22,18 @@ type LiveBinding struct {
 	Status            string `json:"status"`
 	HeldReason        string `json:"held_reason"`
 	UpdatedAt         int64  `json:"updated_at"`
+	ReviewRequired    bool   `json:"review_required"`
 }
 type activationInput struct {
 	RequestID       string `json:"request_id"`
 	ExpectedVersion int    `json:"expected_version"`
 }
 
-const liveBindingCols = "loop_id,agent_id,authorized_version,executor_digest,status,held_reason,updated_at"
+const liveBindingCols = "loop_id,agent_id,authorized_version,executor_digest,status,held_reason,updated_at,EXISTS(SELECT 1 FROM mission_live_uncertainty u WHERE u.loop_id=mission_live_bindings.loop_id)"
 
 func bindingFrom(row scanner) (LiveBinding, error) {
 	var b LiveBinding
-	err := row.Scan(&b.LoopID, &b.AgentID, &b.AuthorizedVersion, &b.ExecutorDigest, &b.Status, &b.HeldReason, &b.UpdatedAt)
+	err := row.Scan(&b.LoopID, &b.AgentID, &b.AuthorizedVersion, &b.ExecutorDigest, &b.Status, &b.HeldReason, &b.UpdatedAt, &b.ReviewRequired)
 	return b, err
 }
 func getExecutionGrant(tx *sql.Tx, ag *MissionAgent) error {
@@ -46,7 +48,7 @@ func getExecutionGrant(tx *sql.Tx, ag *MissionAgent) error {
 	return nil
 }
 func bindingsFor(tx *sql.Tx, sid string) ([]LiveBinding, error) {
-	rows, err := tx.Query("SELECT b.loop_id,b.agent_id,b.authorized_version,b.executor_digest,b.status,b.held_reason,b.updated_at FROM mission_live_bindings b JOIN loops l ON l.id=b.loop_id WHERE l.system_id=? ORDER BY b.updated_at DESC,b.loop_id", sid)
+	rows, err := tx.Query("SELECT b.loop_id,b.agent_id,b.authorized_version,b.executor_digest,b.status,b.held_reason,b.updated_at,EXISTS(SELECT 1 FROM mission_live_uncertainty u WHERE u.loop_id=b.loop_id) FROM mission_live_bindings b JOIN loops l ON l.id=b.loop_id WHERE l.system_id=? ORDER BY b.updated_at DESC,b.loop_id", sid)
 	out := []LiveBinding{}
 	if err != nil {
 		return out, err
@@ -82,6 +84,14 @@ func (a *App) activateDraft(tx *sql.Tx, sid string, ag MissionAgent, lid string,
 	if err = a.checkDirect(tx, sid, ag, proposalInput{Action: "edit", LoopID: lid}); err != nil {
 		return p, err
 	}
+	var uncertain int
+	if err = tx.QueryRow("SELECT COUNT(*) FROM mission_live_uncertainty WHERE loop_id=?", lid).Scan(&uncertain); err != nil {
+		return p, err
+	}
+	if uncertain != 0 {
+		return p, errMissionConflict
+	}
+
 	l, err := scanLoop(tx.QueryRow("SELECT "+loopCols+" FROM loops WHERE id=? AND system_id=?", lid, sid))
 	if err != nil {
 		return p, err
@@ -162,7 +172,7 @@ func (a *App) liveAdmission(tx *sql.Tx, l Loop, source string, dry bool, e Execu
 		}
 		return "", "", errMissionForbidden
 	}
-	if b.Status != "active" || b.AuthorizedVersion != l.Version || !l.Enabled || l.Dry || l.Trigger != "schedule" {
+	if b.ReviewRequired || b.Status != "active" || b.AuthorizedVersion != l.Version || !l.Enabled || l.Dry || l.Trigger != "schedule" {
 		return "", "agent binding no longer matches active loop revision", nil
 	}
 	var sid, raw string
@@ -212,7 +222,7 @@ func holdLiveLoop(tx *sql.Tx, lid, reason string) error {
 	if _, err := tx.Exec("UPDATE loops SET enabled=0,dry=1,next_run=NULL,version=version+1 WHERE id=? AND enabled=1", lid); err != nil {
 		return err
 	}
-	_, err := tx.Exec("UPDATE mission_live_bindings SET status='held',held_reason=?,updated_at=? WHERE loop_id=?", reason, now(), lid)
+	_, err := tx.Exec("UPDATE mission_live_bindings SET status='held',held_reason=?,updated_at=? WHERE loop_id=? AND NOT EXISTS(SELECT 1 FROM mission_live_uncertainty WHERE loop_id=?)", reason, now(), lid, lid)
 	return err
 }
 func holdLiveGrant(tx *sql.Tx, aid, reason string) error {
@@ -267,6 +277,9 @@ func takeoverLiveLoop(tx *sql.Tx, sid, lid string, expected int) (any, error) {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, errMissionConflict
 		}
+		return nil, err
+	}
+	if _, err = tx.Exec("DELETE FROM mission_live_uncertainty WHERE loop_id=?", lid); err != nil {
 		return nil, err
 	}
 	if _, err = tx.Exec("DELETE FROM mission_live_bindings WHERE loop_id=?", lid); err != nil {
