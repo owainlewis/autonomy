@@ -12,6 +12,8 @@ A useful report includes affected revision, impact, reproducible steps using syn
 
 - The HTTP listener is loopback-only; do not directly expose it to a network. Reviewed TLS, Secure-cookie behavior, access control and scoped identities are required before remote/team access.
 - The operator configures trusted executable paths and argv. Commands execute as the service OS user, not in an all-purpose sandbox; use least privilege and isolate network/filesystem access appropriately.
+- Local mission agent tokens are one-time, hashed, expiring and revocable. They do not grant owner access. Draft management and real scheduled execution are separate opt-ins; live admission rechecks ownership, configured fingerprint, revision, expiry, cadence, rolling count and one in-flight limit. The fingerprint describes trusted configuration, not executable file bytes, environment values or a sandbox.
+- Revocation blocks future admission; already admitted commands may still start or finish. Failed, timed-out or interrupted grant-admitted real runs are held until explicit owner reconciliation and takeover; takeover does not verify effects.
 - Prompt templates, logs and state can contain sensitive information. Never place secrets in prompts, command arguments, output, repository files or example data.
 - Bounded execution and process-group cleanup reduce accidental runaway work but do not contain daemonized descendants that escape the process group.
 - An exit code is not independent evidence of business effects. Pause on uncertainty and verify external state before any retry.
