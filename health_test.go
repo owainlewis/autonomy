@@ -1,0 +1,327 @@
+package main
+
+import (
+	"bytes"
+	"database/sql"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+const healthTestGrace = 2 * time.Minute
+const healthTestStale = 65 * time.Minute
+
+func healthFixture(t *testing.T) (*App, string) {
+	t.Helper()
+	// Opening the normal app creates a valid database, but never starts its
+	// scheduler. The independent health reader must still see overdue state.
+	path := filepath.Join(t.TempDir(), "receipt.db")
+	a, err := openApp(path, "127.0.0.1:8796", testConfig(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(a.close)
+	return a, path
+}
+
+func healthFor(t *testing.T, path string, at time.Time, lid string) (healthReport, healthLoop) {
+	t.Helper()
+	r := readHealth(path, at, healthTestGrace, healthTestStale)
+	for _, l := range r.Loops {
+		if l.ID == lid {
+			return r, l
+		}
+	}
+	t.Fatalf("missing loop: %+v", r)
+	return r, healthLoop{}
+}
+
+func alertCode(l healthLoop, code string) bool {
+	for _, a := range l.Alerts {
+		if a.Code == code {
+			return true
+		}
+	}
+	return false
+}
+
+func seedReceipt(t *testing.T, a *App, lid, source, status string, started int64, finished *int64, version int, dry bool) string {
+	t.Helper()
+	rid := id()
+	_, err := a.db.Exec("INSERT INTO runs(id,loop_id,started,finished,source,dry,status,output,version,executor,executor_digest) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+		rid, lid, started, finished, source, dry, status, "PRIVATE-fixture-output", version, "test", "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return rid
+}
+
+func TestHealthAwaitingPausedManualAndOverdue(t *testing.T) {
+	a, path := healthFixture(t)
+	lid := addLoop(t, a, "success", "schedule", false, true)
+	paused := addLoop(t, a, "success", "schedule", false, false)
+	manual := addLoop(t, a, "success", "manual", false, false)
+	at := time.Now().Truncate(time.Second)
+	if _, err := a.db.Exec("UPDATE loops SET next_run=? WHERE id=?", at.Unix(), lid); err != nil {
+		t.Fatal(err)
+	}
+	r, l := healthFor(t, path, at.Add(healthTestGrace), lid)
+	if r.exitCode() != 0 || l.State != "awaiting-receipt" || l.LastAttempt != nil || l.LastVerifiedEffect != nil {
+		t.Fatalf("first run within grace must not claim healthy receipt: %+v %+v", r, l)
+	}
+	for _, want := range []struct{ id, state string }{{paused, "paused"}, {manual, "manual"}} {
+		_, l := healthFor(t, path, at, want.id)
+		if l.State != want.state || len(l.Alerts) != 0 {
+			t.Fatalf("inactive state: %+v", l)
+		}
+	}
+	r, l = healthFor(t, path, at.Add(healthTestGrace+time.Second), lid)
+	if r.exitCode() != 1 || !alertCode(l, "overdue") || l.LastAttempt != nil {
+		t.Fatalf("stopped scheduler/missing receipt not detected: %+v %+v", r, l)
+	}
+	_, again := healthFor(t, path, at.Add(healthTestGrace+time.Minute), lid)
+	if again.Alerts[0].Key != l.Alerts[0].Key {
+		t.Fatal("same overdue occurrence must retain its deduplication key")
+	}
+}
+
+func TestHealthRealFailureRecoveryAndManualCannotMaskSchedule(t *testing.T) {
+	a, path := healthFixture(t)
+	lid := addLoop(t, a, "success", "schedule", false, true)
+	// Simulate an executor removed after the loop was configured. No real
+	// command executes on this path, but the ordinary claim/finish persists
+	// the correct failure receipt.
+	delete(a.cfg.Executors, "success")
+	for i := 0; i < 2; i++ {
+		if _, err := a.db.Exec("UPDATE loops SET next_run=? WHERE id=?", now()-1, lid); err != nil {
+			t.Fatal(err)
+		}
+		run, executor, err := a.claim(lid, "schedule", false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := a.finish(run, executor); got.Status != "failed" {
+			t.Fatalf("expected failure receipt: %+v", got)
+		}
+	}
+	r, l := healthFor(t, path, time.Now(), lid)
+	if r.exitCode() != 1 || !alertCode(l, "failed") || l.ConsecutiveScheduledFailures != 2 || l.LastExecutionSuccess != nil {
+		t.Fatalf("failure not visible: %+v %+v", r, l)
+	}
+	// A separate manual success must not conceal a scheduled failure.
+	a.cfg = testConfig(t)
+	run, executor, err := a.claim(lid, "manual", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := a.finish(run, executor); got.Status != "succeeded" {
+		t.Fatal("synthetic recovery did not execute successfully", got.Status)
+	}
+	r, l = healthFor(t, path, time.Now(), lid)
+	if r.exitCode() != 1 || !alertCode(l, "failed") || l.LastAttempt.Status != "succeeded" || l.LastScheduled.Status != "failed" ||
+		l.ConsecutiveFailures != 0 || l.ConsecutiveScheduledFailures != 2 {
+		t.Fatalf("manual run hid scheduler failure: %+v %+v", r, l)
+	}
+	if _, err := a.db.Exec("UPDATE loops SET next_run=? WHERE id=?", now()-1, lid); err != nil {
+		t.Fatal(err)
+	}
+	run, executor, err = a.claim(lid, "schedule", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := a.finish(run, executor); got.Status != "succeeded" {
+		t.Fatal("synthetic scheduled recovery failed", got.Status)
+	}
+	r, l = healthFor(t, path, time.Now(), lid)
+	if r.exitCode() != 0 || l.State != "execution-receipt" || l.LastExecutionSuccess.ID != run.ID ||
+		l.ConsecutiveScheduledFailures != 0 || l.LastVerifiedEffect != nil {
+		t.Fatalf("recovery not visible: %+v %+v", r, l)
+	}
+}
+
+func TestHealthInterruptedTimeoutStaleAndRevision(t *testing.T) {
+	a, path := healthFixture(t)
+	at := time.Now().Truncate(time.Second)
+	started, end := at.Unix()-10, at.Unix()-5
+	for _, status := range []string{"interrupted", "timed-out"} {
+		lid := addLoop(t, a, "success", "schedule", false, false)
+		seedReceipt(t, a, lid, "schedule", status, started, &end, 1, false)
+		r, l := healthFor(t, path, at, lid)
+		if r.exitCode() != 1 || !alertCode(l, status) || l.Enabled {
+			t.Fatalf("paused uncertainty hidden: %+v", l)
+		}
+	}
+	stale := addLoop(t, a, "success", "schedule", false, true)
+	seedReceipt(t, a, stale, "schedule", "running", at.Add(-healthTestStale-time.Second).Unix(), nil, 1, false)
+	_, l := healthFor(t, path, at, stale)
+	if !alertCode(l, "stale-running") {
+		t.Fatalf("stale receipt not detected: %+v", l)
+	}
+	fresh := addLoop(t, a, "success", "schedule", false, true)
+	seedReceipt(t, a, fresh, "schedule", "running", started, nil, 1, false)
+	_, l = healthFor(t, path, at, fresh)
+	if l.State != "running" || len(l.Alerts) != 0 {
+		t.Fatalf("fresh receipt flagged: %+v", l)
+	}
+	dry := addLoop(t, a, "success", "schedule", true, true)
+	seedReceipt(t, a, dry, "schedule", "dry-run", started, &end, 1, true)
+	_, l = healthFor(t, path, at, dry)
+	if l.State != "dry-run-receipt" || l.LastExecutionSuccess != nil {
+		t.Fatalf("dry run claimed as real success: %+v", l)
+	}
+	if _, err := a.db.Exec("UPDATE loops SET version=2 WHERE id=?", dry); err != nil {
+		t.Fatal(err)
+	}
+	_, l = healthFor(t, path, at, dry)
+	if l.State != "awaiting-receipt" {
+		t.Fatalf("old receipt falsely verified current revision: %+v", l)
+	}
+	invalid := addLoop(t, a, "success", "schedule", false, true)
+	if _, err := a.db.Exec("UPDATE loops SET next_run=NULL WHERE id=?", invalid); err != nil {
+		t.Fatal(err)
+	}
+	r, l := healthFor(t, path, at, invalid)
+	if r.exitCode() != 2 || l.State != "unknown" || !alertCode(l, "missing-next-expected") {
+		t.Fatalf("missing scheduler state falsely green: %+v %+v", r, l)
+	}
+}
+
+func TestHealthReadOnlyAndRedacted(t *testing.T) {
+	dir := t.TempDir()
+	plain := filepath.Join(dir, "fixture.db")
+	db, err := sql.Open("sqlite", plain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.Exec(schema); err != nil {
+		t.Fatal(err)
+	}
+	at := time.Now().Unix()
+	if _, err = db.Exec("INSERT INTO systems VALUES('system','Synthetic','Fixture',''); INSERT INTO loops(id,system_id,name,trigger,interval_min,executor,definition,authority,evaluation,enabled,dry,next_run) VALUES('loop','system','Synthetic','schedule',1,'fixture','PRIVATE-prompt','PRIVATE-authority','PRIVATE-eval',1,0,?)", at+60); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.Exec("INSERT INTO runs(id,loop_id,started,finished,source,dry,status,output,version,executor,executor_digest) VALUES('run','loop',?,?,'schedule',0,'succeeded','PRIVATE-output',1,'fixture','')", at-3, at-1); err != nil {
+		t.Fatal(err)
+	}
+	if err = db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "receipt?with#characters.db")
+	if err := os.Rename(plain, path); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := readHealth(path, time.Unix(at, 0), healthTestGrace, healthTestStale)
+	if r.exitCode() != 0 || len(r.Loops) != 1 || r.Loops[0].State != "execution-receipt" {
+		t.Fatalf("URI path/read-only fixture failed: %+v", r)
+	}
+	var out bytes.Buffer
+	if err := writeHealth(&out, r, true); err != nil {
+		t.Fatal(err)
+	}
+	if !json.Valid(out.Bytes()) || strings.Contains(out.String(), "PRIVATE-") || strings.Contains(out.String(), path) {
+		t.Fatal("health JSON exposed unrelated data:", out.String())
+	}
+	out.Reset()
+	if err := writeHealth(&out, r, false); err != nil || strings.Contains(out.String(), "PRIVATE-") {
+		t.Fatal("health human report exposed unrelated data:", out.String())
+	}
+	after, err := os.ReadFile(path)
+	if err != nil || !bytes.Equal(before, after) {
+		t.Fatal("health modified SQLite contents", err)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil || len(entries) != 1 {
+		t.Fatal("health created sidecars/locks", entries, err)
+	}
+}
+
+func TestHealthUnavailableAndIncompleteDatabase(t *testing.T) {
+	dir := t.TempDir()
+	at := time.Now()
+	missing := filepath.Join(dir, "missing.db")
+	r := readHealth(missing, at, healthTestGrace, healthTestStale)
+	if r.exitCode() != 2 || r.Error == "" {
+		t.Fatal("missing database falsely green", r)
+	}
+	if _, err := os.Stat(missing); !os.IsNotExist(err) {
+		t.Fatal("health created missing DB", err)
+	}
+	bad := filepath.Join(dir, "bad.db")
+	if err := os.WriteFile(bad, []byte("not SQLite"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if r := readHealth(bad, at, healthTestGrace, healthTestStale); r.exitCode() != 2 {
+		t.Fatal("corrupt DB falsely green", r)
+	}
+	incomplete := filepath.Join(dir, "incomplete.db")
+	db, err := sql.Open("sqlite", incomplete)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.Exec("CREATE TABLE loops(id,name,trigger,enabled,dry,version,next_run)"); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	if r := readHealth(incomplete, at, healthTestGrace, healthTestStale); r.exitCode() != 2 {
+		t.Fatal("missing receipt table falsely green for empty loops", r)
+	}
+}
+
+func TestHealthLockedDatabaseIsUnknown(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "locked.db")
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	if _, err := db.Exec(schema); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec("BEGIN EXCLUSIVE"); err != nil {
+		t.Fatal(err)
+	}
+	defer db.Exec("ROLLBACK")
+	r := readHealth(path, time.Now(), healthTestGrace, healthTestStale)
+	if r.exitCode() != 2 || r.Error == "" {
+		t.Fatal("locked DB falsely green", r)
+	}
+}
+
+func TestHealthWALDoesNotCreateSidecars(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "wal.db")
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.Exec("PRAGMA journal_mode=WAL; " + schema); err != nil {
+		t.Fatal(err)
+	}
+	if err = db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := readHealth(path, time.Now(), healthTestGrace, healthTestStale)
+	after, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(after) != len(before) {
+		t.Fatalf("watchdog changed WAL sidecars: before=%d after=%d status=%s", len(before), len(after), r.Status)
+	}
+	if r.exitCode() != 2 || !strings.Contains(r.Error, "journal mode") {
+		t.Fatal("unsupported WAL mode must be unknown", r)
+	}
+}
