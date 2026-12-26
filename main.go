@@ -265,6 +265,15 @@ func (a *App) runScheduler() {
 	}
 }
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "agent" {
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		if err := runAgentCLI(ctx, os.Args[2:], os.Stdin, os.Stdout, os.Getenv); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
 	if len(os.Args) > 1 && os.Args[1] == "plan" {
 		if err := runPlan(os.Args[2:], os.Stdout); err != nil {
 			log.Fatal(err)
