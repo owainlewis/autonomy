@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"database/sql"
 	"encoding/json"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 const testSpec = `apiVersion: autonomy/v1
@@ -73,8 +75,9 @@ func TestSpecValidationAndStableIDs(t *testing.T) {
 
 func TestPlanReadOnlyAndDrift(t *testing.T) {
 	dir := t.TempDir()
-	path := filepath.Join(dir, "fixture.sqlite3")
-	db, e := sql.Open("sqlite", path)
+	path := filepath.Join(dir, "fixture ?#.sqlite3")
+	fixtureURI := url.URL{Scheme: "file", Path: path}
+	db, e := sql.Open("sqlite", fixtureURI.String())
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -134,6 +137,42 @@ func TestPlanReadOnlyAndDrift(t *testing.T) {
 	unchanged := makeSpecPlan([]byte(testSpec), want, []System{want})
 	if unchanged.Changes[0].Action != "unchanged" || unchanged.Changes[1].Action != "unchanged" {
 		t.Fatal("expected unchanged")
+	}
+}
+
+func TestPlanDatabaseLockedOrInvalid(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "locked.sqlite3")
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	if _, err = db.Exec(schema); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.Exec("BEGIN EXCLUSIVE"); err != nil {
+		t.Fatal(err)
+	}
+	defer db.Exec("ROLLBACK")
+	start := time.Now()
+	if _, err = readPlanState(path); err == nil {
+		t.Fatal("exclusive lock not detected")
+	}
+	if time.Since(start) > planDBTimeout+time.Second {
+		t.Fatal("locked DB plan exceeded time bound")
+	}
+	bad := filepath.Join(dir, "invalid.sqlite3")
+	if err := os.WriteFile(bad, []byte("not sqlite"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	start = time.Now()
+	if _, err = readPlanState(bad); err == nil {
+		t.Fatal("invalid DB accepted")
+	}
+	if time.Since(start) > planDBTimeout+time.Second {
+		t.Fatal("invalid DB plan exceeded time bound")
 	}
 }
 

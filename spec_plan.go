@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
@@ -16,11 +17,13 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"time"
 
 	"go.yaml.in/yaml/v3"
 )
 
 const maxSpecBytes = 64 << 10
+const planDBTimeout = 3 * time.Second
 
 var specID = regexp.MustCompile(`^[a-z][a-z0-9-]{0,62}$`)
 
@@ -249,12 +252,14 @@ func readPlanState(path string) ([]System, error) {
 	}
 	defer db.Close()
 	db.SetMaxOpenConns(1)
-	tx, err := db.Begin()
+	ctx, cancel := context.WithTimeout(context.Background(), planDBTimeout)
+	defer cancel()
+	tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return nil, err
 	}
 	defer tx.Rollback()
-	rows, err := tx.Query("SELECT id,name,goal,description FROM systems ORDER BY id")
+	rows, err := tx.QueryContext(ctx, "SELECT id,name,goal,description FROM systems ORDER BY id")
 	if err != nil {
 		return nil, err
 	}
@@ -273,7 +278,7 @@ func readPlanState(path string) ([]System, error) {
 		return nil, err
 	}
 	for i := range systems {
-		rows, err = tx.Query("SELECT "+loopCols+" FROM loops WHERE system_id=? ORDER BY id", systems[i].ID)
+		rows, err = tx.QueryContext(ctx, "SELECT "+loopCols+" FROM loops WHERE system_id=? ORDER BY id", systems[i].ID)
 		if err != nil {
 			return nil, err
 		}
