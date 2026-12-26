@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -93,11 +94,14 @@ func agentCommand(args []string, in io.Reader) (agentRequest, error) {
 		}
 		if action == "upsert" {
 			var v struct {
-				Body            string `json:"body"`
-				ExpectedVersion *int   `json:"expected_version"`
+				Body            *string `json:"body"`
+				ExpectedVersion *int    `json:"expected_version"`
 			}
 			if e := agentInput(in, &v); e != nil {
 				return agentRequest{}, e
+			}
+			if v.Body == nil {
+				return agentRequest{}, errors.New("body must be an explicit non-null string")
 			}
 			if v.ExpectedVersion == nil || *v.ExpectedVersion < 0 {
 				return agentRequest{}, errors.New("expected_version is required")
@@ -211,13 +215,12 @@ func runAgentCLI(ctx context.Context, args []string, in io.Reader, out io.Writer
 		return e
 	}
 	token := getenv("AUTONOMY_AGENT_TOKEN")
-	if len(token) < 8 || len(token) > 4096 {
+	if len(token) != 43 {
 		return errors.New("scoped agent token required")
 	}
-	for _, c := range token {
-		if c < 33 || c > 126 {
-			return errors.New("invalid scoped agent token")
-		}
+	decodedToken, tokenErr := base64.RawURLEncoding.Strict().DecodeString(token)
+	if tokenErr != nil || len(decodedToken) != 32 || base64.RawURLEncoding.EncodeToString(decodedToken) != token {
+		return errors.New("invalid scoped agent token")
 	}
 	u.Path = r.path
 	var body io.Reader

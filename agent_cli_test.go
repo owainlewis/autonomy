@@ -11,7 +11,7 @@ import (
 	"testing"
 )
 
-const fixtureAgentToken = "synthetic-fixture-token"
+const fixtureAgentToken = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
 
 func fixtureAgentEnv(u string) func(string) string {
 	return func(k string) string {
@@ -127,5 +127,44 @@ func TestAgentCLINoRetryRedirectOrCredentialLeak(t *testing.T) {
 	var out bytes.Buffer
 	if e := runAgentCLI(context.Background(), []string{"mission"}, strings.NewReader(""), &out, fixtureAgentEnv(s.URL)); e == nil || out.Len() != 0 {
 		t.Fatal("reflected token escaped")
+	}
+}
+
+func TestAgentCLIRequiresExplicitContextBody(t *testing.T) {
+	for _, raw := range []string{`{"expected_version":3}`, `{"body":null,"expected_version":3}`, `{"body":42,"expected_version":3}`} {
+		if _, e := agentCommand([]string{"context", "upsert", "notes"}, strings.NewReader(raw)); e == nil {
+			t.Fatal("accepted missing/null/non-string body")
+		}
+	}
+	r, e := agentCommand([]string{"context", "upsert", "notes"}, strings.NewReader(`{"body":"","expected_version":3}`))
+	if e != nil {
+		t.Fatal(e)
+	}
+	b, e := json.Marshal(r.payload)
+	if e != nil || string(b) != `{"body":"","expected_version":3}` {
+		t.Fatalf("explicit empty body changed: %s %v", b, e)
+	}
+}
+
+func TestAgentCLIRequiresCanonicalTokenAndWithholdsEscapedReflection(t *testing.T) {
+	for _, token := range []string{"short", strings.Repeat("A", 42) + "!", strings.Repeat("A", 42) + "B", strings.Repeat("A", 42) + "\n"} {
+		var out bytes.Buffer
+		env := func(k string) string {
+			if k == "AUTONOMY_AGENT_TOKEN" {
+				return token
+			}
+			return ""
+		}
+		if e := runAgentCLI(context.Background(), []string{"mission"}, strings.NewReader(""), &out, env); e == nil || out.Len() != 0 || strings.Contains(e.Error(), token) {
+			t.Fatal("invalid token accepted or reflected")
+		}
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, `{"message":"\u0041`+fixtureAgentToken[1:]+`"}`)
+	}))
+	defer server.Close()
+	var out bytes.Buffer
+	if e := runAgentCLI(context.Background(), []string{"mission"}, strings.NewReader(""), &out, fixtureAgentEnv(server.URL)); e == nil || out.Len() != 0 {
+		t.Fatal("escaped reflected token leaked")
 	}
 }
