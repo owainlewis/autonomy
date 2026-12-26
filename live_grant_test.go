@@ -303,6 +303,8 @@ func TestDraftOnlyGrantCannotActivate(t *testing.T) {
 	mustStatus(t, w, 200)
 	lid := decodeProposal(t, w).AppliedLoopID
 	activation(t, a, token, lid, "no", 1, 403)
+	mustStatus(t, request(t, a, "POST", "/api/loops/"+lid+"/run", map[string]bool{"dry": false}, true), 403)
+
 	w = request(t, a, "POST", "/api/missions/"+sid+"/agents", map[string]any{"name": "invalid", "ttl_minutes": 60, "executors": []string{"success"}, "allow_execute": true, "max_real_runs_per_day": 2}, true)
 	mustStatus(t, w, 400)
 }
