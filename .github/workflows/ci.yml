@@ -18,10 +18,7 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
-      - run: test -z "$(gofmt -l *.go)"
-      - run: for file in scripts/codex-ping.sh examples/synthetic/*.sh; do sh -n "$file"; done
-      - run: python3 -m unittest discover -s scripts -p "test_*.py"
-      - run: python3 scripts/check_ui.py
-      - run: go vet ./...
-      - run: go test -race ./...
-      - run: CGO_ENABLED=0 go build -trimpath -o /tmp/autonomy .
+      - uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4
+        with:
+          just-version: '1.50.0'
+      - run: just ci

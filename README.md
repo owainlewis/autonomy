@@ -14,12 +14,14 @@ A **system** owns a durable goal. Its **loops** perform independently triggered 
 
 The current MVP is a self-hosted, single Go binary with an embedded UI and SQLite. No external database, queue or frontend server is required.
 
-Build on macOS or Linux with Go (see `go.mod` for the required version):
+Build on macOS or Linux with Go (see `go.mod` for the required version). With [just](https://github.com/casey/just) installed:
 
 ```sh
-CGO_ENABLED=0 go build -trimpath -o autonomy .
+just build
 ./autonomy -config config.example.json
 ```
+
+Without just, the equivalent build is `CGO_ENABLED=0 go build -trimpath -o autonomy .`.
 
 Open **[http://127.0.0.1:8796](http://127.0.0.1:8796)**, create your local administrator account, and start with a dry run. The starter configuration uses harmless local commands; no AI provider credentials are required. New loops are paused and dry-run by default; create your first system from the empty workspace.
 
