@@ -1,6 +1,6 @@
 # Runnable examples
 
-Start with local deterministic scripts. No provider account, credentials or network service is required.
+Start with local deterministic scripts. No provider account, credentials or network service is required. The [ten-minute mission quickstart](../docs/quickstart.md) walks through three independent loops, four execution receipts, and an intentional failure.
 
 From the repository root, run:
 
