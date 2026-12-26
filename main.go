@@ -41,20 +41,21 @@ type System struct {
 	Loops       []Loop `json:"loops"`
 }
 type Loop struct {
-	ID         string `json:"id"`
-	SystemID   string `json:"system_id"`
-	Name       string `json:"name"`
-	Trigger    string `json:"trigger"`
-	Interval   int    `json:"interval_min"`
-	Executor   string `json:"executor"`
-	Definition string `json:"definition"`
-	Authority  string `json:"authority"`
-	Evaluation string `json:"evaluation"`
-	Enabled    bool   `json:"enabled"`
-	Dry        bool   `json:"dry"`
-	Next       *int64 `json:"next_run"`
-	Version    int    `json:"version"`
-	Runs       []Run  `json:"runs"`
+	ID             string `json:"id"`
+	SystemID       string `json:"system_id"`
+	Name           string `json:"name"`
+	Trigger        string `json:"trigger"`
+	Interval       int    `json:"interval_min"`
+	Executor       string `json:"executor"`
+	Definition     string `json:"definition"`
+	Authority      string `json:"authority"`
+	Evaluation     string `json:"evaluation"`
+	Enabled        bool   `json:"enabled"`
+	Dry            bool   `json:"dry"`
+	Next           *int64 `json:"next_run"`
+	Version        int    `json:"version"`
+	Runs           []Run  `json:"runs"`
+	ManagedAgentID string `json:"managed_agent_id,omitempty"`
 }
 type Run struct {
 	ID             string `json:"id"`
