@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -323,5 +324,58 @@ func TestHealthWALDoesNotCreateSidecars(t *testing.T) {
 	}
 	if r.exitCode() != 2 || !strings.Contains(r.Error, "journal mode") {
 		t.Fatal("unsupported WAL mode must be unknown", r)
+	}
+}
+
+func TestHealthOrphanRowsAndMissingSystemsAreUnknown(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		stmt string
+	}{
+		{"orphan receipt with empty loops table", "INSERT INTO runs(id,loop_id,started,finished,source,dry,status,output,version,executor,executor_digest) VALUES('run','missing-loop',1,2,'schedule',0,'succeeded','PRIVATE-fixture-output',1,'fixture','')"},
+		{"orphan loop", "INSERT INTO loops(id,system_id,name,trigger,interval_min,executor,definition,authority,evaluation,enabled,dry,next_run) VALUES('loop','missing-system','Fixture','manual',0,'','','','',0,1,NULL)"},
+		{"missing systems table", "DROP TABLE systems"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "orphan.db")
+			db, err := sql.Open("sqlite", path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			db.SetMaxOpenConns(1)
+			if _, err = db.Exec(schema); err != nil {
+				t.Fatal(err)
+			}
+			// Model a damaged DB that did not enforce its foreign keys.
+			if _, err = db.Exec("PRAGMA foreign_keys=OFF; " + tt.stmt); err != nil {
+				t.Fatal(err)
+			}
+			if err = db.Close(); err != nil {
+				t.Fatal(err)
+			}
+			before, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			r := readHealth(path, time.Now(), healthTestGrace, healthTestStale)
+			if r.exitCode() != 2 || r.Error == "" || len(r.Loops) != 0 || strings.Contains(r.Error, "PRIVATE-") {
+				t.Fatalf("damaged associations falsely green or exposed data: %+v", r)
+			}
+			after, err := os.ReadFile(path)
+			if err != nil || !bytes.Equal(before, after) {
+				t.Fatal("monitor modified damaged database", err)
+			}
+		})
+	}
+}
+
+func TestHealthNonregularPathIsUnknown(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "not-db")
+	if err := syscall.Mkfifo(path, 0600); err != nil {
+		t.Fatal(err)
+	}
+	r := readHealth(path, time.Now(), healthTestGrace, healthTestStale)
+	if r.exitCode() != 2 || !strings.Contains(r.Error, "regular file") {
+		t.Fatal("nonregular database path falsely green", r)
 	}
 }

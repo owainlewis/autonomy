@@ -7,7 +7,7 @@ Autonomy's scheduler records the next expected occurrence and execution receipts
   -health-grace 2m -health-stale-after 65m
 ```
 
-Omit `-health-json` for human-readable output. The database must already exist. This mode does not load executor configuration, acquire the application lock, run migrations, start the HTTP server or scheduler, execute scripts, repair receipts, enable schedules, or send alerts. It reads a bounded, read-only SQLite snapshot using the application's default rollback-journal mode. A database in WAL mode is reported as unknown without opening SQLite: a nominally read-only WAL connection can create shared-memory or journal sidecars. The watchdog does not use immutable reads that could ignore concurrent writes. Use a dedicated trusted operator with permission to read the database; do not expose it over the network.
+Omit `-health-json` for human-readable output. The database must already exist. This mode does not load executor configuration, acquire the application lock, run migrations, start the HTTP server or scheduler, execute scripts, repair receipts, enable schedules, or send alerts. It reads a bounded, read-only SQLite snapshot using the application's default rollback-journal mode. A database in WAL mode is reported as unknown without opening SQLite: a nominally read-only WAL connection can create shared-memory or journal sidecars. The watchdog does not use immutable reads that could ignore concurrent writes. Use a dedicated trusted operator with permission to read the database; do not expose it over the network. The path is operator-controlled and must not be replaced or have its journal mode changed while checks run; SQLite reopens it by pathname.
 
 ## Reading the report
 

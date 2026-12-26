@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -165,18 +166,22 @@ func readHealth(path string, at time.Time, grace, staleAfter time.Duration) heal
 	if err != nil {
 		return fail("Invalid database path.")
 	}
-	info, err := os.Stat(abs)
-	if err != nil || !info.Mode().IsRegular() {
+	// The database path is operator-controlled. Open the header descriptor
+	// nonblocking and check its actual file type; a FIFO or a replacement
+	// between a preliminary stat and open must not hang the watchdog.
+	file, err := os.OpenFile(abs, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
 		return fail("Database missing or unavailable; check the configured path and read access.")
+	}
+	info, err := file.Stat()
+	if err != nil || !info.Mode().IsRegular() {
+		file.Close()
+		return fail("Database path is not an accessible regular file.")
 	}
 	// The app uses SQLite's default rollback journal. Even mode=ro can
 	// create -wal/-shm sidecars when opening a WAL database. Refuse that
 	// unsupported mode instead of modifying runtime files or using
 	// immutable=1, which would ignore concurrent writes and locking.
-	file, err := os.Open(abs)
-	if err != nil {
-		return fail("Database unavailable; check read access.")
-	}
 	var header [20]byte
 	_, readErr := io.ReadFull(file, header[:])
 	file.Close()
@@ -208,6 +213,18 @@ func readHealth(path string, at time.Time, grace, staleAfter time.Duration) heal
 	}
 	if err = receiptCols.Close(); err != nil {
 		return fail("Receipt data unavailable; check database accessibility.")
+	}
+	// Explicit associations detect orphan rows even if a damaged database
+	// omitted its original foreign-key constraints. A missing systems table
+	// or orphan receipt must not look like a healthy, empty workspace.
+	var orphan bool
+	if err := tx.QueryRowContext(ctx, `SELECT
+		EXISTS(SELECT 1 FROM loops l WHERE NOT EXISTS(SELECT 1 FROM systems s WHERE s.id=l.system_id))
+		OR EXISTS(SELECT 1 FROM runs r WHERE NOT EXISTS(SELECT 1 FROM loops l WHERE l.id=r.loop_id))`).Scan(&orphan); err != nil {
+		return fail("Cannot verify system, loop and receipt associations; check schema and integrity.")
+	}
+	if orphan {
+		return fail("Orphan loop or receipt detected; inspect database integrity before acting.")
 	}
 	rows, err := tx.QueryContext(ctx, "SELECT id,name,trigger,interval_min,enabled,dry,version,next_run FROM loops ORDER BY rowid")
 	if err != nil {
