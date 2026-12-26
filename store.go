@@ -28,7 +28,7 @@ CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY);
 `
 
 func (a *App) init() error {
-	if _, err := a.db.Exec(schema + authSchema); err != nil {
+	if _, err := a.db.Exec(schema + authSchema + missionSchema); err != nil {
 		return err
 	}
 	// Existing schema upgrades in place.

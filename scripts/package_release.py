@@ -14,6 +14,7 @@ TARGETS = ("linux-amd64", "linux-arm64", "darwin-amd64", "darwin-arm64")
 FILES = ("README.md", "LICENSE", "THIRD_PARTY_NOTICES.md", "config.example.json",
          "vision.md", "CONTRIBUTING.md", "SECURITY.md", "assets/autonomy.svg",
          "docs/operating.md", "docs/releasing.md", "docs/health.md", "docs/dependency-inventory.json",
+         "docs/quickstart.md", "docs/missions.md", "docs/agent-api.md",
          "examples/README.md", "examples/configure.py", "examples/agent/README.md",
          "examples/system.proposed.yaml", "examples/synthetic/success.sh",
          "examples/synthetic/failure.sh", "examples/synthetic/stream.sh",

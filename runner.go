@@ -283,6 +283,9 @@ func (a *App) finish(r Run, e Executor) Run {
 			_, err = tx.Exec("UPDATE runs SET status=?,output=?,finished=?,exit_code=? WHERE id=? AND status='running'", r.Status, r.Output, t, r.ExitCode, r.ID)
 		}
 		if err == nil {
+			err = recordOutcome(tx, r)
+		}
+		if err == nil {
 			err = tx.Commit()
 		} else {
 			_ = tx.Rollback()

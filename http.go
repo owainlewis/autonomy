@@ -72,6 +72,10 @@ func (a *App) serve(w http.ResponseWriter, r *http.Request) {
 		send(w, 403, map[string]string{"error": "host not allowed"})
 		return
 	}
+	if strings.HasPrefix(r.URL.Path, "/api/agent/") {
+		a.agentRoute(w, r)
+		return
+	}
 	if r.Method != "GET" && r.Header.Get("Origin") != "http://"+r.Host {
 		send(w, 403, map[string]string{"error": "origin not allowed"})
 		return
@@ -116,6 +120,10 @@ func (a *App) serve(w http.ResponseWriter, r *http.Request) {
 	p := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
 	if len(p) < 2 || p[0] != "api" {
 		send(w, 404, map[string]string{"error": "not found"})
+		return
+	}
+	if p[1] == "missions" {
+		a.ownerMissionRoute(w, r, p)
 		return
 	}
 	switch {

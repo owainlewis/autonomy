@@ -2,30 +2,26 @@
 
 <img src="assets/autonomy.svg" alt="Autonomy logo" width="72"/>
 
-**Autonomy is an open-source platform for autonomous systems engineering.**
+**Autonomy is an open-source workspace for building and operating autonomous systems.**
 
 Build systems that work towards meaningful goals, without managing every agent task by hand.
 
 Autonomy is designed for the work that needs more than a chatbot or a generic automation canvas: ongoing business responsibilities, independent operating loops, bounded agent authority, and evidence of what actually happened. Our ambition is to make it the best platform for this engineering discipline, designed specifically for autonomous agents rather than generic automation.
 
-A **system** owns a durable goal. Its **loops** perform independently triggered work. The control plane owns scheduling, execution state and receipts; the agent or software does the work. Run any trusted script or agent harness, such as Codex, Claude Code or another CLI, without coupling the system to a particular model or provider.
+A **mission** is a system with a durable goal. Its **loops** perform independently triggered work. The control plane owns scheduling, execution state and receipts; the agent or software does the work. Run a trusted script or your preferred agent harness, such as Codex or Claude Code, without coupling the system to a model or provider. Give agents clear authority and context, and make their work observable.
 
-## Quickstart
+## Get started
 
-The current MVP is a self-hosted, single Go binary with an embedded UI and SQLite. No external database, queue or frontend server is required.
-
-Build on macOS or Linux with Go (see `go.mod` for the required version). With [just](https://github.com/casey/just) installed:
+Build the single Go binary on macOS or Linux (see `go.mod` for the Go version). The embedded UI and SQLite need no external database or frontend server.
 
 ```sh
-just build
+CGO_ENABLED=0 go build -trimpath -o autonomy .
 ./autonomy -config config.example.json
 ```
 
-Without just, the equivalent build is `CGO_ENABLED=0 go build -trimpath -o autonomy .`.
+Open **[http://127.0.0.1:8796](http://127.0.0.1:8796)**, create a local administrator account, and give your first system a goal. Start with a dry run of the harmless fixture commands. No AI credentials required. The default bind is loopback; leave it that way.
 
-Open **[http://127.0.0.1:8796](http://127.0.0.1:8796)**, create your local administrator account, and start with a dry run. The starter configuration uses harmless local commands; no AI provider credentials are required. New loops are paused and dry-run by default; create your first system from the empty workspace.
-
-Once you have an approved binary archive, the same run command works without Go installed. See [release and install guidance](docs/releasing.md) for checksum verification, supported targets and safety requirements. No public download or signed release has been published yet.
+Follow the **[ten-minute quickstart](docs/quickstart.md)** to create a disposable mission, test real and dry execution, exercise a failure and inspect four actual receipts. For a verified binary candidate, see [installation and release guidance](docs/releasing.md). No public installer or signed release has been published yet.
 
 ## What you can do today
 
@@ -39,12 +35,14 @@ Once you have an approved binary archive, the same run command works without Go 
 
 Read the [product vision](vision.md) for the goals and the near-term success criteria.
 
-**Code-first, UI-operated.** Version systems, triggers, scripts, prompts, authority and evaluation in Git; reconcile one deployed revision with the interface, and make drift visible. Read-only YAML planning validates desired definitions and previews drift; YAML deployment, independent missed-run/failure alerts, scoped agent identities, team access and an authenticated manager API/MCP adapter are roadmap work, not current features.
+**Code-first, UI-operated.** Version systems, triggers, scripts, prompts, authority and evaluation in Git; reconcile one deployed revision with the interface, and make drift visible. Read-only YAML planning validates desired definitions and previews drift. The mission-workspace candidate adds versioned context, scoped local agent identities, proposals and reported outcomes; see [agent interface](docs/agent-api.md) for the boundary and candidate status. YAML deployment, alert delivery, team access and generic MCP remain future work.
 
 Use deterministic software where it can reliably do the work and agents where contextual judgement helps. A zero exit code is execution evidence, not proof of a valuable business outcome. Keep the operating loop and its improvement loop distinct; measure quality, recovery, cost and human review time.
 
 ## Safe examples and development
 
+- [Mission design guide](docs/missions.md): goal, context, loops, evidence, authority and improvement.
+- [Agent interface](docs/agent-api.md): current local API and scoped agent boundary.
 - [Runnable local examples](examples/README.md): success, failure and incremental output scripts; optional bounded agent connectivity.
 - [Operating guide](docs/operating.md): script configuration, prompt templates, execution boundaries and local/VPS considerations.
 - [Independent health watchdog](docs/health.md): read-only checks for missed schedules, failed/stale receipts and unknown database state.
