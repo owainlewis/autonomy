@@ -100,7 +100,7 @@ proposal = call("POST", "/api/agent/proposals", {
 print({"status": proposal.get("status"), "id": proposal.get("id")})
 ```
 
-Review the proposal in Inbox and apply or reject it as owner. Status is `pending`, `applied` or `rejected`; a directly applied change additionally reports `direct:true` and `applied_loop_id`. Do not infer approval from HTTP success alone. If delivery is uncertain, read mission state before retrying; do not blindly rerun the example with a new request ID. A repeated exact create/edit/pause request ID is idempotent, but each dry-run call creates its own receipt. Direct-management grants only manage their own disabled/dry loops under scope, max count and minimum interval; the configured executor fingerprint is pinned when the grant is issued. They cannot change or dry-run a loop the owner already enabled. A legacy loop or change outside direct scope requires owner review, and proposals remain limited to the grant’s allowed executor labels. Revoke or let the grant expire to block future requests immediately; owner-managed activation is separate. An agent never enables a live schedule. Use owner Runs to inspect raw execution evidence; mission views expose recent metadata without raw logs.
+Review the proposal in Inbox and apply or reject it as owner. Status is `pending`, `applied` or `rejected`; a directly applied change additionally reports `direct:true` and `applied_loop_id`. Do not infer approval from HTTP success alone. If delivery is uncertain, read mission state before retrying; do not blindly rerun the example with a new request ID. A repeated exact create/edit/pause request ID is idempotent, but each dry-run call creates its own receipt. Direct-management grants only manage their own disabled/dry loops under scope, max count and minimum interval; the configured executor fingerprint is pinned when the grant is issued. They cannot change or dry-run a loop the owner already enabled. A legacy loop or change outside direct scope requires owner review, and proposals remain limited to the grant’s allowed executor labels. Revoke or let the grant expire to block future requests immediately; owner-managed activation is separate. A draft-only grant cannot enable a live schedule. Use owner Runs to inspect raw execution evidence; mission views expose recent metadata without raw logs.
 
 ### Structured result is not independent verification
 
@@ -112,4 +112,44 @@ AUTONOMY_OUTCOME_JSON:{"outcome":"Local fixture read successfully","evidence":"E
 
 Use `source_url` only for a genuine safe source link where needed; do not include credentials or private identifiers. This is a reported outcome, not an independently verified external effect. Raw execution logs and exit status remain available. A dry run, malformed output, failure or absence of a trustworthy receipt must not become a business success. See [mission design](missions.md) for evaluation and authority and [health](health.md) for independent monitoring.
 
-The scoped capability is a local candidate feature pending integrated verification and release; provider integration, live agent-controlled schedules, arbitrary command execution, shared team authentication, a generic MCP transport, and remote deployment are not included here.
+## Recurring execution grant (next candidate)
+
+The draft-only interface above is the default. The next execution-grant candidate adds an explicit owner opt-in for a bounded recurring script, not general autonomous authority. Do not use it as a way to grant an agent access to an arbitrary command or private account. The owner configures the executable, fixed arguments, working directory, timeout and named environment variables first; this is not a code sandbox. Test on a disposable local mission before granting real responsibilities.
+
+| Grant mode | Agent can do | Agent cannot do |
+| --- | --- | --- |
+| Proposal-only (default) | Read own mission, update versioned context, propose allowed loop changes | Apply without owner, run scripts |
+| Draft management (opt-in) | Create/edit/pause its own disabled dry loops within pinned scope; request dry-run receipts | Directly activate schedules or run a command |
+| Recurring execution (separate opt-in) | Activate its own paused, dry **scheduled** loop within the recorded constraints; pause its bound live loop | Manual real execution, arbitrary commands, edit while live, manage other agents' loops, widen grant or exceed cap |
+
+For the recurring grant only, the owner includes `allow_execute:true`, `can_manage_draft_loops:true`, an explicit nonempty list of pinned configured executor labels, and `max_real_runs_per_day` (1–50 admissions per rolling 24 hours; choose a deliberate bound rather than a high default). The grant still has expiry, a maximum draft-loop count and a minimum interval. At most one real run may be in flight for this grant. A count cap is **not** a provider spend limit; bound executor time and any model cost separately. A name matching a configured executor is not sufficient if its configuration fingerprint has changed since the grant was issued.
+
+Illustrative owner `POST /api/missions/{system_id}/agents` JSON for the harmless `Synthetic success` fixture (local only):
+
+```json
+{
+  "name": "local-scheduled-check",
+  "ttl_minutes": 40,
+  "executors": ["Synthetic success"],
+  "can_manage_draft_loops": true,
+  "max_loops": 1,
+  "min_interval_minutes": 5,
+  "allow_execute": true,
+  "max_real_runs_per_day": 2
+}
+```
+
+Create a dedicated disabled/dry loop via the existing agent tool, with `trigger:"schedule"` and `interval_min:5`. After reviewing the returned draft and its exact current version, the agent may call the new activation route with its own grant:
+
+| Method | Route | Request / evidence |
+| --- | --- | --- |
+| POST | `/api/agent/loops/{loop_id}/activate` | `{"request_id":"unique-activation-id", "expected_version":1}` (use actual loop version); an applied/direct activation receipt; the scheduler starts at the next interval, not immediately |
+| GET | `/api/missions/{system_id}` | Owner reads `live_bindings`, showing loop/agent IDs, authorised version, pinned executor digest, `active` / `paused` / `held`, held reason and update time |
+| POST | `/api/agent/loops` | Existing scoped `pause` action with loop ID, request ID and exact expected version pauses its own live binding |
+| POST | `/api/missions/{system_id}/loops/{loop_id}/takeover` | Owner explicitly takes over using `{"expected_version":2}` (use actual version); forces paused/dry and removes agent ownership/binding, then owner may separately edit or enable |
+
+On each scheduled admission the runtime atomically checks the active grant, executor fingerprint, authorised version, rolling cap and single in-flight limit. Busy work remains due rather than silently multiplying executions. Cap exhaustion, changed executor or lost/expired authority holds and pauses the loop; an explicit new activation is needed once the condition is resolved. Revocation pauses only that grant's agent-bound schedules and blocks future requests immediately; an already admitted command may still finish. Do not treat revocation as a guaranteed kill switch for running commands or as proof of no external effects. Generic owner edit or real manual run is denied while a loop is agent-bound; take over explicitly first. An uncertain interrupted run never silently reactivates.
+
+**Proof plan:** activate one synthetic fixture under a five-minute cadence and cap, wait for its actual scheduler receipt (source `schedule`, no provider effects), observe the separate binding, then verify cap hold/revocation and no new receipt. Compare the expected schedule with the independent health snapshot, and inspect timestamps, executor version and output. Do not call a rejected activation, dry receipt or self-reported outcome a verified business success. This is a candidate feature pending integrated verification; the next release must include real scheduled evidence, not just passing route tests.
+
+Provider integrations, arbitrary command execution, shared team authentication, a generic MCP transport, and remote deployment remain out of scope. Neither the draft nor recurring grant can silently expand its own authority.
