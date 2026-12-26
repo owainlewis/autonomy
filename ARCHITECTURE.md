@@ -1,0 +1,17 @@
+# Architecture
+
+Embedded browser UI communicates with a same-origin Go HTTP API. SQLite stores systems, independent operating loops and versioned run receipts. One process holds an exclusive lock per database. The scheduler claims due enabled interval loops under a transaction; a partial unique index prevents overlap. Manual runs and scheduled runs use the same executor adapter and receipt path. A running receipt is written before launching a command; a crash leaves an interrupted receipt at restart and pauses that loop until explicitly re-enabled; timeout or cancellation also pauses the loop. Overdue schedules are processed once, not replayed in bulk.
+
+The operator supplies a JSON allowlist with an absolute executable, fixed argv array, fixed working directory, hard timeout and explicit environment-variable names. The browser can only choose an existing executor label. Commands run with the service OS identity; sandboxing and network policy belong to that identity/environment. Process-group cancellation and bounded output prevent routine runaway commands, but are not a security sandbox or containment for daemonizing descendants. A receipt records execution outcome, not independent business verification.
+
+The implementation uses a Go single binary with pure-Go SQLite and no additional services. V1 excludes webhooks, public deployment, multi-user management, alerting and generic MCP server; local API forms a thin future MCP adapter boundary.
+
+First-run setup creates one local administrator with bcrypt cost 12 and stores only password hash and hashed opaque session tokens. HTTP business endpoints require a valid expiring session; login/setup require loopback client and same-origin writes, with per-process throttling. A local HTTP cookie is HttpOnly/SameSite Strict; a reviewed TLS/Secure-cookie design is required for non-local deployment.
+
+Incremental combined stdout/stderr snapshots persist changed bounded output about every 250ms while a receipt is running. Exit code is nullable (no ordinary process exit) and distinct from business verification. The UI polls existing receipt state; no extra streaming infrastructure or provider-specific parsing is required.
+
+Future code-first configuration: versioned YAML would own system/loop desired state, using stable IDs, script references, authority/evaluation and secret references. A reconciler would deploy only validated revisions and display the deployed commit, preventing conflicting UI edits/drift. SQLite remains the runtime store; the current UI and JSON operator config are the actual authorities until YAML reconciliation is implemented.
+
+The optional System map groups independent operating loop nodes under a shared goal. It shows trigger, health and recent receipt state; it does not imply dependencies or execution order. A PR management loop can internally review, verify, decide and act within bounded authority; separate scheduled review/merge loops are not required. Examples are explicit manual demonstrations and do not implement automatic merge authority.
+
+The default system surface is the Map, with separate Loops and Runs tabs; all show the same system header/goal. Loop nodes and list rows navigate to a dedicated hash-routed loop page, with separate Runs and Definition tabs. A selected receipt shows a full-width escaped terminal log and source/status/duration/exit code; it updates from persisted API state while running. No run/definition text dump shares a modal with the execution console.

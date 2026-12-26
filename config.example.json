@@ -1,0 +1,30 @@
+{
+  "executors": {
+    "Say hello": {
+      "path": "/usr/bin/printf",
+      "args": [
+        "%s\n",
+        "Synthetic command completed"
+      ],
+      "dir": "/tmp",
+      "timeout_seconds": 5,
+      "environment": []
+    },
+    "Fail on purpose": {
+      "path": "/usr/bin/false",
+      "args": [],
+      "dir": "/tmp",
+      "timeout_seconds": 5,
+      "environment": []
+    },
+    "Wait three seconds": {
+      "path": "/bin/sleep",
+      "args": [
+        "3"
+      ],
+      "dir": "/tmp",
+      "timeout_seconds": 5,
+      "environment": []
+    }
+  }
+}

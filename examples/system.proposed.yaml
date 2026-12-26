@@ -1,0 +1,19 @@
+# PROPOSED FORMAT ONLY — YAML loading/deployment is not implemented.
+apiVersion: autonomy/v1
+kind: System
+metadata:
+  id: local-proof
+spec:
+  name: Local proof
+  goal: Demonstrate a reliable execution receipt without external effects.
+  loops:
+    - id: synthetic-success
+      trigger:
+        type: manual
+      script:
+        ref: Synthetic success
+      enabled: false
+      dryRun: true
+      authority: Run only the local synthetic script.
+      evaluation: Expected exit 0 and explicit harmless output.
+      secretRefs: []

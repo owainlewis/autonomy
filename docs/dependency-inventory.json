@@ -1,0 +1,94 @@
+{
+  "scope": "Go linked external modules for the developer build; not a complete per-target SBOM",
+  "goVersion": "go1.26.4",
+  "modules": [
+    {
+      "module": "github.com/dustin/go-humanize",
+      "version": "v1.0.1",
+      "noticeFiles": [
+        "LICENSE"
+      ]
+    },
+    {
+      "module": "github.com/google/uuid",
+      "version": "v1.6.0",
+      "noticeFiles": [
+        "LICENSE"
+      ]
+    },
+    {
+      "module": "github.com/mattn/go-isatty",
+      "version": "v0.0.20",
+      "noticeFiles": [
+        "LICENSE"
+      ]
+    },
+    {
+      "module": "github.com/ncruces/go-strftime",
+      "version": "v0.1.9",
+      "noticeFiles": [
+        "LICENSE"
+      ]
+    },
+    {
+      "module": "github.com/remyoudompheng/bigfft",
+      "version": "v0.0.0-20230129092748-24d4a6f8daec",
+      "noticeFiles": [
+        "LICENSE"
+      ]
+    },
+    {
+      "module": "golang.org/x/crypto",
+      "version": "v0.54.0",
+      "noticeFiles": [
+        "LICENSE"
+      ]
+    },
+    {
+      "module": "golang.org/x/exp",
+      "version": "v0.0.0-20250620022241-b7579e27df2b",
+      "noticeFiles": [
+        "LICENSE"
+      ]
+    },
+    {
+      "module": "golang.org/x/sys",
+      "version": "v0.47.0",
+      "noticeFiles": [
+        "LICENSE"
+      ]
+    },
+    {
+      "module": "modernc.org/libc",
+      "version": "v1.66.10",
+      "noticeFiles": [
+        "LICENSE",
+        "LICENSE-GO"
+      ]
+    },
+    {
+      "module": "modernc.org/mathutil",
+      "version": "v1.7.1",
+      "noticeFiles": [
+        "LICENSE"
+      ]
+    },
+    {
+      "module": "modernc.org/memory",
+      "version": "v1.11.0",
+      "noticeFiles": [
+        "LICENSE",
+        "LICENSE-GO",
+        "LICENSE-LOGO",
+        "LICENSE-MMAP-GO"
+      ]
+    },
+    {
+      "module": "modernc.org/sqlite",
+      "version": "v1.40.1",
+      "noticeFiles": [
+        "LICENSE"
+      ]
+    }
+  ]
+}

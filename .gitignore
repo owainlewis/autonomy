@@ -1,0 +1,14 @@
+*.sqlite3
+*.sqlite3-*
+__pycache__/
+*.pyc
+.env*
+*.log
+.DS_Store
+/autonomy
+/autonomy-go.sqlite3*
+*.db
+*.db-lock
+*.lock
+/config.local.json
+/dist/

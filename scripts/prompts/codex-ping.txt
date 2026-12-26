@@ -1,0 +1,1 @@
+Return PONG and nothing else. Do not use tools, browse, read, write, or execute commands.
