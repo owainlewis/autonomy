@@ -33,7 +33,7 @@ type agentMutation struct {
 	Definition      *agentDefinition `json:"definition,omitempty"`
 }
 
-func agentInput(in io.Reader, v any) error {
+func readAgentCLIInput(in io.Reader, v any) error {
 	b, e := io.ReadAll(io.LimitReader(in, 65537))
 	if e != nil || len(b) > 65536 {
 		return errors.New("agent input too large or unreadable")
@@ -97,7 +97,7 @@ func agentCommand(args []string, in io.Reader) (agentRequest, error) {
 				Body            *string `json:"body"`
 				ExpectedVersion *int    `json:"expected_version"`
 			}
-			if e := agentInput(in, &v); e != nil {
+			if e := readAgentCLIInput(in, &v); e != nil {
 				return agentRequest{}, e
 			}
 			if v.Body == nil {
@@ -117,7 +117,7 @@ func agentCommand(args []string, in io.Reader) (agentRequest, error) {
 			RequestID       string `json:"request_id"`
 			ExpectedVersion *int   `json:"expected_version"`
 		}
-		if e := agentInput(in, &v); e != nil {
+		if e := readAgentCLIInput(in, &v); e != nil {
 			return agentRequest{}, e
 		}
 		if !agentID.MatchString(v.RequestID) {
@@ -135,7 +135,7 @@ func agentCommand(args []string, in io.Reader) (agentRequest, error) {
 		return agentRequest{}, bad
 	}
 	var v agentMutation
-	if e := agentInput(in, &v); e != nil {
+	if e := readAgentCLIInput(in, &v); e != nil {
 		return agentRequest{}, e
 	}
 	if !agentID.MatchString(v.RequestID) {
