@@ -4,7 +4,7 @@ Autonomy is infrastructure for an agent to pursue a goal over time, not a model 
 
 ## Start with an outcome
 
-Choose one costly recurring responsibility. Explain who benefits, what result would count as useful, what the system cannot do, and when it must stop. For example, a community manager could aim to surface genuine unanswered questions daily. That does not imply permission to approve people, message members or change paid subscriptions. A content mission could aim to hand the creator fourteen high-quality approved scripts each week; publishing is a separate authority that needs its own provider-confirmed evidence.
+A business objective may span many months and teams; it is not itself an executable mission. “Increase recurring revenue” does not tell an agent what it should change, how to measure it, or when to stop. Choose one costly recurring responsibility and narrow it to a useful next decision. Explain who benefits, what result would count as useful, what the system cannot do, and when it must stop. For example, a community manager could aim to surface genuine unanswered questions daily. That does not imply permission to approve people, message members or change paid subscriptions. A content mission could aim to hand the creator fourteen high-quality approved scripts each week; publishing is a separate authority that needs its own provider-confirmed evidence.
 
 | Design question | Example: community manager |
 | --- | --- |
@@ -13,6 +13,20 @@ Choose one costly recurring responsibility. Explain who benefits, what result wo
 | Limits | Read only; no messaging, moderation, billing or personal data export. |
 | Budget | Explicit max run time, model spend and amount of data; stop or ask if unknown. |
 | Human decision | Approve expanded permission and resolve uncertain cases. |
+
+### Worked example: improve an existing offer
+
+Suppose a small software business wants more recurring revenue. Give its first mission a narrower job: **improve conversion or retention of existing offers by finding the largest evidenced leak and proposing one experiment at a time.** Start with a synthetic weekly funnel snapshot; real accounts require separate access and approval.
+
+| Part | Example mission contract |
+| --- | --- |
+| Goal and measurement | Reconcile comparable cohorts in existing analytics and billing summaries. Separate recurring revenue from one-off receipts; find the largest observed loss in discovery, checkout, onboarding or renewal. State the source, sample, uncertain or missing data, and proposed measure. |
+| Scope | Existing public offers and approved read-only metrics; one draft experiment with hypothesis, expected result, acceptance criteria and a quality/retention guardrail. |
+| Non-goals | No new apps, offers, products, price changes, campaigns or customer outreach just to chase the objective. No writes to billing, accounts or published pages. Do not create a tool unless a real, repeated blocker is evidenced; hand that gap to the engineering owner instead. |
+| Budget | Illustrative two-hour investigation cap, one experiment at a time, one weekly review; no new model spend or subscriptions without a separate approved budget. Stop on missing evidence or when no worthwhile improvement is identifiable. |
+| Exit evidence | A reproducible funnel baseline, one highest-impact leak with evidence, one bounded experiment proposal, and after approved execution the before/after result plus any deterioration. Reject unclear results rather than inventing revenue impact. |
+
+The initial loop produces a decision brief, not a promise to grow revenue autonomously. Only after the operator approves a specific reversible experiment and measurement should a separate authorised delivery path act. Re-evaluate the result on a comparable cohort before selecting the next hypothesis. Do not keep inventing work to fill a schedule.
 
 ## Keep decisions and observations in durable context
 
@@ -44,6 +58,6 @@ An agent can help decide what to try next. It must not silently widen its access
 
 ## Improve measured outcomes, not activity
 
-Keep the improvement experiment distinct from ordinary execution. Establish the baseline, define one primary measure and quality guardrails, set time/spend and a stopping rule. Evaluate proposed changes against fixed cases and a held-out sample, record rejected experiments as well as accepted ones, and compare useful results including review/correction effort. Reuse lessons in the next mission only when they hold up; a better number achieved by skipping work is a regression.
+Keep the improvement experiment distinct from ordinary execution. Start with a synthetic or low-risk mission and a fixed trial period. Establish a manual baseline, primary measure and quality guardrails, then record accepted outcomes with independent evidence, unnecessary or wrong work, human interventions and correction time, total run time and cost. Compare fixed cases and a held-out sample; a better number achieved by skipping work is a regression. Classify failures: goal too broad, missing data, missing tools, insufficient authority, unverifiable result, or poor judgement. At the end of the trial keep, narrow, adjust or stop the mission based on evidence. Reuse lessons only when they hold up; do not keep running an unhelpful loop because it is scheduled.
 
 A production operating surface should tell an owner what is happening, what evidence exists, what is held, what needs a decision and what was missed. The current local runtime provides execution records and a standalone read-only health check; independent remote monitoring, integrations and external effect verification must be designed and tested separately. See [operating](operating.md), [health](health.md) and [security](../SECURITY.md).
