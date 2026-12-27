@@ -243,7 +243,12 @@ func (a *App) claim(lid, source string, manualDry bool) (Run, Executor, error) {
 		return Run{}, Executor{}, errMissionForbidden
 	}
 	r := Run{ID: id(), LoopID: lid, Started: now(), Source: source, Dry: dry, Status: "running", Version: l.Version, Executor: l.Executor, ExecutorDigest: fp}
-	if _, err = tx.Exec("INSERT INTO runs(id,loop_id,started,finished,source,dry,status,output,version,executor,executor_digest) VALUES(?,?,?,?,?,?,?,?,?,?,?)", r.ID, lid, r.Started, nil, source, dry, r.Status, "", r.Version, r.Executor, r.ExecutorDigest); err != nil {
+	// Save the exact admitted occurrence before next_run advances in this
+	// transaction. A manual attempt has no scheduled occurrence.
+	if source == "schedule" {
+		r.ScheduledFor = l.Next
+	}
+	if _, err = tx.Exec("INSERT INTO runs(id,loop_id,started,finished,source,dry,status,output,version,executor,executor_digest,scheduled_for) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)", r.ID, lid, r.Started, nil, source, dry, r.Status, "", r.Version, r.Executor, r.ExecutorDigest, r.ScheduledFor); err != nil {
 		return Run{}, Executor{}, err
 	}
 	if agentID != "" {

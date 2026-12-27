@@ -22,7 +22,7 @@ PRAGMA foreign_keys=ON;
 PRAGMA busy_timeout=5000;
 CREATE TABLE IF NOT EXISTS systems(id TEXT PRIMARY KEY,name TEXT NOT NULL,goal TEXT NOT NULL,description TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS loops(id TEXT PRIMARY KEY,system_id TEXT NOT NULL REFERENCES systems(id) ON DELETE CASCADE,name TEXT NOT NULL,trigger TEXT NOT NULL,interval_min INTEGER NOT NULL,executor TEXT NOT NULL,definition TEXT NOT NULL,authority TEXT NOT NULL,evaluation TEXT NOT NULL,enabled INTEGER NOT NULL DEFAULT 0,dry INTEGER NOT NULL DEFAULT 1,next_run INTEGER,version INTEGER NOT NULL DEFAULT 1);
-CREATE TABLE IF NOT EXISTS runs(id TEXT PRIMARY KEY,loop_id TEXT NOT NULL REFERENCES loops(id) ON DELETE CASCADE,started INTEGER NOT NULL,finished INTEGER,source TEXT NOT NULL,dry INTEGER NOT NULL,status TEXT NOT NULL,output TEXT NOT NULL,version INTEGER NOT NULL,executor TEXT NOT NULL,executor_digest TEXT NOT NULL,exit_code INTEGER);
+CREATE TABLE IF NOT EXISTS runs(id TEXT PRIMARY KEY,loop_id TEXT NOT NULL REFERENCES loops(id) ON DELETE CASCADE,started INTEGER NOT NULL,finished INTEGER,source TEXT NOT NULL,dry INTEGER NOT NULL,status TEXT NOT NULL,output TEXT NOT NULL,version INTEGER NOT NULL,executor TEXT NOT NULL,executor_digest TEXT NOT NULL,exit_code INTEGER,scheduled_for INTEGER);
 CREATE UNIQUE INDEX IF NOT EXISTS one_running_loop ON runs(loop_id) WHERE status='running';
 CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY);
 `
@@ -36,7 +36,7 @@ func (a *App) init() error {
 	if e != nil {
 		return e
 	}
-	hasExit := false
+	hasExit, hasScheduledFor := false, false
 	for cols.Next() {
 		var cid, notnull, pk int
 		var name, typ string
@@ -45,8 +45,11 @@ func (a *App) init() error {
 			cols.Close()
 			return e
 		}
-		if name == "exit_code" {
+		switch name {
+		case "exit_code":
 			hasExit = true
+		case "scheduled_for":
+			hasScheduledFor = true
 		}
 	}
 	e = cols.Err()
@@ -56,6 +59,13 @@ func (a *App) init() error {
 	}
 	if !hasExit {
 		if _, e = a.db.Exec("ALTER TABLE runs ADD COLUMN exit_code INTEGER"); e != nil {
+			return e
+		}
+	}
+	// Older receipts cannot reconstruct their original due time. Leave it
+	// NULL rather than inferring it from the worker's start or next_run.
+	if !hasScheduledFor {
+		if _, e = a.db.Exec("ALTER TABLE runs ADD COLUMN scheduled_for INTEGER"); e != nil {
 			return e
 		}
 	}
@@ -89,7 +99,7 @@ func (a *App) init() error {
 }
 
 const loopCols = "id,system_id,name,trigger,interval_min,executor,definition,authority,evaluation,enabled,dry,next_run,version"
-const runCols = "id,loop_id,started,finished,source,dry,status,output,version,executor,executor_digest,exit_code"
+const runCols = "id,loop_id,started,finished,source,dry,status,output,version,executor,executor_digest,exit_code,scheduled_for"
 
 type scanner interface{ Scan(...any) error }
 
@@ -100,7 +110,7 @@ func scanLoop(s scanner) (Loop, error) {
 }
 func scanRun(s scanner) (Run, error) {
 	var r Run
-	err := s.Scan(&r.ID, &r.LoopID, &r.Started, &r.Finished, &r.Source, &r.Dry, &r.Status, &r.Output, &r.Version, &r.Executor, &r.ExecutorDigest, &r.ExitCode)
+	err := s.Scan(&r.ID, &r.LoopID, &r.Started, &r.Finished, &r.Source, &r.Dry, &r.Status, &r.Output, &r.Version, &r.Executor, &r.ExecutorDigest, &r.ExitCode, &r.ScheduledFor)
 	return r, err
 }
 func (a *App) state() ([]System, error) {

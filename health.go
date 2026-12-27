@@ -18,13 +18,14 @@ import (
 // The watchdog reads receipts, not their output, and never opens App or runs a
 // scheduler. A successful command is not an independently verified effect.
 type healthReceipt struct {
-	ID       string `json:"id"`
-	Started  int64  `json:"started"`
-	Finished *int64 `json:"finished"`
-	Source   string `json:"source"`
-	Status   string `json:"status"`
-	Version  int    `json:"version"`
-	Dry      bool   `json:"dry"`
+	ID           string `json:"id"`
+	Started      int64  `json:"started"`
+	Finished     *int64 `json:"finished"`
+	Source       string `json:"source"`
+	Status       string `json:"status"`
+	Version      int    `json:"version"`
+	Dry          bool   `json:"dry"`
+	ScheduledFor *int64 `json:"scheduled_for"`
 }
 
 type healthAlert struct {
@@ -45,6 +46,7 @@ type healthLoop struct {
 	NextExpected                 *int64         `json:"next_expected"`
 	LastAttempt                  *healthReceipt `json:"last_attempt"`
 	LastScheduled                *healthReceipt `json:"last_scheduled"`
+	UnrecoveredOverdue           *healthReceipt `json:"unrecovered_overdue"`
 	LastExecutionSuccess         *healthReceipt `json:"last_execution_success"`
 	LastVerifiedEffect           *int64         `json:"last_verified_effect"`
 	ConsecutiveFailures          int            `json:"consecutive_failures"`
@@ -72,24 +74,38 @@ func (r healthReport) exitCode() int {
 }
 
 func (l *healthLoop) alert(level, code, evidence, detail string) {
-	l.Alerts = append(l.Alerts, healthAlert{Key: l.ID + ":" + code + ":" + evidence, Level: level, Code: code, Detail: detail})
+	key := l.ID + ":" + code + ":" + evidence
+	for _, a := range l.Alerts {
+		if a.Key == key {
+			return
+		}
+	}
+	l.Alerts = append(l.Alerts, healthAlert{Key: key, Level: level, Code: code, Detail: detail})
 }
 
 func failedReceipt(status string) bool {
 	return status == "failed" || status == "timed-out" || status == "interrupted"
 }
 
-func (l *healthLoop) inspectReceipt(r *healthReceipt, at time.Time, grace, staleAfter time.Duration) {
-	if r == nil {
-		return
-	}
+func (l *healthLoop) validReceipt(r *healthReceipt, at time.Time, grace time.Duration) bool {
 	validStatus := r.Status == "running" || r.Status == "succeeded" || r.Status == "dry-run" || failedReceipt(r.Status)
 	if !validStatus || (r.Source != "schedule" && r.Source != "manual") ||
 		r.Started <= 0 || r.Version <= 0 || r.Version > l.Version ||
 		time.Unix(r.Started, 0).After(at.Add(grace)) ||
 		(r.Status == "running" && r.Finished != nil) ||
 		(r.Status != "running" && (r.Finished == nil || *r.Finished < r.Started || time.Unix(*r.Finished, 0).After(at.Add(grace)))) ||
-		(r.Status == "succeeded" && r.Dry) || (r.Status == "dry-run" && !r.Dry) {
+		(r.Status == "succeeded" && r.Dry) || (r.Status == "dry-run" && !r.Dry) ||
+		(r.ScheduledFor != nil && (r.Source != "schedule" || *r.ScheduledFor <= 0 || *r.ScheduledFor > r.Started)) {
+		return false
+	}
+	return true
+}
+
+func (l *healthLoop) inspectReceipt(r *healthReceipt, at time.Time, grace, staleAfter time.Duration) {
+	if r == nil {
+		return
+	}
+	if !l.validReceipt(r, at, grace) {
 		l.alert("unknown", "invalid-receipt", r.ID, "Receipt state or timestamps are inconsistent; inspect the database before acting.")
 		return
 	}
@@ -121,10 +137,25 @@ func (l *healthLoop) evaluate(at time.Time, grace, staleAfter time.Duration) {
 		l.alert("unknown", "invalid-definition", "current", "Loop trigger, interval or revision is invalid; review its definition.")
 	}
 	if l.Enabled && l.Trigger == "schedule" {
+		// Pending checks and admitted receipts have the same persisted
+		// Unix-second precision. Do not declare a fractional-second late
+		// occurrence that a subsequent stored start cannot substantiate.
+		atSecond := at.Unix()
 		if l.NextExpected == nil || *l.NextExpected <= 0 {
 			l.alert("unknown", "missing-next-expected", "current", "Enabled schedule has no valid next occurrence; inspect scheduler state.")
-		} else if at.Sub(time.Unix(*l.NextExpected, 0)) > grace {
+		} else if atSecond >= *l.NextExpected && atSecond-*l.NextExpected > int64(grace/time.Second) {
 			l.alert("attention", "overdue", fmt.Sprint(*l.NextExpected), "Scheduled occurrence exceeded grace; check scheduler or worker capacity. Do not replay uncertain effects.")
+		}
+	}
+	// A late admission is evidence of an overdue occurrence, not a failed
+	// command. Keep the exact pending-occurrence key after next_run changes.
+	// Only a later on-time completed scheduled receipt can clear the alert;
+	// the original due time remains in the durable execution receipt.
+	if r := l.UnrecoveredOverdue; r != nil {
+		if r.ScheduledFor != nil && l.validReceipt(r, at, grace) {
+			l.alert("attention", "overdue", fmt.Sprint(*r.ScheduledFor), "Scheduled occurrence started after grace; inspect scheduler or worker capacity before declaring recovery. Do not replay uncertain effects.")
+		} else {
+			l.alert("unknown", "invalid-receipt", r.ID, "Late receipt state or timestamps are inconsistent; inspect the database before acting.")
 		}
 	}
 	if len(l.Alerts) > 0 {
@@ -207,7 +238,7 @@ func readHealth(path string, at time.Time, grace, staleAfter time.Duration) heal
 	defer tx.Rollback()
 	// Check the receipt schema even for an empty loops table. Otherwise an
 	// incomplete database could accidentally report no alerts.
-	receiptCols, err := tx.QueryContext(ctx, "SELECT id,loop_id,started,finished,source,status,version,dry FROM runs LIMIT 0")
+	receiptCols, err := tx.QueryContext(ctx, "SELECT id,loop_id,started,finished,source,status,version,dry,scheduled_for FROM runs LIMIT 0")
 	if err != nil {
 		return fail("Receipt data unavailable; check database schema and integrity.")
 	}
@@ -251,6 +282,9 @@ func readHealth(path string, at time.Time, grace, staleAfter time.Duration) heal
 		if l.LastScheduled, err = latestHealthReceipt(ctx, tx, l.ID, " AND source='schedule'"); err != nil {
 			return fail("Cannot read scheduled receipt; inspect receipt schema and database accessibility.")
 		}
+		if l.UnrecoveredOverdue, err = unrecoveredHealthOverdue(ctx, tx, l.ID, l.Version, at, grace); err != nil {
+			return fail("Cannot read overdue occurrence evidence; inspect receipt schema and database accessibility.")
+		}
 		if l.LastExecutionSuccess, err = latestHealthReceipt(ctx, tx, l.ID, " AND status='succeeded' AND dry=0"); err != nil {
 			return fail("Cannot read execution evidence; inspect receipt schema and database accessibility.")
 		}
@@ -278,8 +312,33 @@ func readHealth(path string, at time.Time, grace, staleAfter time.Duration) heal
 // filter is a fixed SQL clause selected by the watchdog, never operator input.
 func latestHealthReceipt(ctx context.Context, tx *sql.Tx, lid, filter string) (*healthReceipt, error) {
 	var r healthReceipt
-	err := tx.QueryRowContext(ctx, "SELECT id,started,finished,source,status,version,dry FROM runs WHERE loop_id=?"+filter+" ORDER BY rowid DESC LIMIT 1", lid).
-		Scan(&r.ID, &r.Started, &r.Finished, &r.Source, &r.Status, &r.Version, &r.Dry)
+	err := tx.QueryRowContext(ctx, "SELECT id,started,finished,source,status,version,dry,scheduled_for FROM runs WHERE loop_id=?"+filter+" ORDER BY rowid DESC LIMIT 1", lid).
+		Scan(&r.ID, &r.Started, &r.Finished, &r.Source, &r.Status, &r.Version, &r.Dry, &r.ScheduledFor)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &r, nil
+}
+
+// Read the latest late admission not followed by a known valid on-time
+// completed scheduled receipt. NULL (legacy) occurrences, manual attempts,
+// failures, in-progress and invalid receipts cannot establish recovery.
+// An on-time dry receipt only establishes scheduler recovery, not effects.
+func unrecoveredHealthOverdue(ctx context.Context, tx *sql.Tx, lid string, version int, at time.Time, grace time.Duration) (*healthReceipt, error) {
+	var r healthReceipt
+	seconds := int64(grace / time.Second)
+	err := tx.QueryRowContext(ctx, `SELECT id,started,finished,source,status,version,dry,scheduled_for FROM runs
+		WHERE loop_id=? AND source='schedule' AND scheduled_for IS NOT NULL
+		AND started-scheduled_for>?
+		AND rowid>COALESCE((SELECT MAX(rowid) FROM runs WHERE loop_id=? AND source='schedule'
+			AND scheduled_for>0 AND started>=scheduled_for AND started-scheduled_for<=?
+			AND finished>=started AND finished<=? AND version>0 AND version<=?
+			AND ((status='succeeded' AND dry=0) OR (status='dry-run' AND dry=1))),0)
+		ORDER BY rowid DESC LIMIT 1`, lid, seconds, lid, seconds, at.Add(grace).Unix(), version).
+		Scan(&r.ID, &r.Started, &r.Finished, &r.Source, &r.Status, &r.Version, &r.Dry, &r.ScheduledFor)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
