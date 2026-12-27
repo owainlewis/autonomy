@@ -291,7 +291,7 @@ func (a *App) missionView(tx *sql.Tx, sid string, owner bool) (MissionView, erro
 		if e := tx.QueryRow("SELECT agent_id FROM mission_managed_loops WHERE loop_id=?", l.ID).Scan(&l.ManagedAgentID); e != nil && !errors.Is(e, sql.ErrNoRows) {
 			return v, e
 		}
-		rows, err = tx.Query("SELECT id,loop_id,started,finished,source,dry,status,'' AS output,version,executor,executor_digest,exit_code FROM runs WHERE loop_id=? ORDER BY rowid DESC LIMIT 10", l.ID)
+		rows, err = tx.Query("SELECT id,loop_id,started,finished,source,dry,status,'' AS output,version,executor,executor_digest,exit_code,scheduled_for FROM runs WHERE loop_id=? ORDER BY rowid DESC LIMIT 10", l.ID)
 		if err != nil {
 			return v, err
 		}

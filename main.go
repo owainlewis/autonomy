@@ -70,6 +70,7 @@ type Run struct {
 	Executor       string `json:"executor"`
 	ExecutorDigest string `json:"executor_digest"`
 	ExitCode       *int   `json:"exit_code"`
+	ScheduledFor   *int64 `json:"scheduled_for"`
 }
 type Config struct {
 	Executors map[string]Executor `json:"executors"`

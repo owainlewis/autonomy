@@ -379,3 +379,289 @@ func TestHealthNonregularPathIsUnknown(t *testing.T) {
 		t.Fatal("nonregular database path falsely green", r)
 	}
 }
+
+// Exercise the actual restart/tick/receipt path. Only the expected time is
+// seeded to keep the independent stopped-scheduler fixture fast.
+func TestHealthLateOccurrenceSurvivesRestart(t *testing.T) {
+	a, path, cfg := testApp(t)
+	defer func() { a.close() }()
+	lid := addLoop(t, a, "success", "schedule", false, true)
+	due := now() - int64((healthTestGrace+3*time.Minute)/time.Second)
+	if _, err := a.db.Exec("UPDATE loops SET next_run=? WHERE id=?", due, lid); err != nil {
+		t.Fatal(err)
+	}
+	_, before := healthFor(t, path, time.Now(), lid)
+	_, again := healthFor(t, path, time.Now(), lid)
+	if !alertCode(before, "overdue") || len(before.Alerts) != 1 || len(again.Alerts) != 1 || again.Alerts[0].Key != before.Alerts[0].Key {
+		t.Fatalf("missed occurrence not stably visible: %+v %+v", before, again)
+	}
+	a.close()
+	var err error
+	a, err = openApp(path, "127.0.0.1:8796", cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.tick()
+	var rid string
+	if err := a.db.QueryRow("SELECT id FROM runs WHERE loop_id=?", lid).Scan(&rid); err != nil {
+		t.Fatal(err)
+	}
+	if got := waitRun(t, a, rid); got.Status != "succeeded" {
+		t.Fatalf("execution not successful: %+v", got)
+	}
+	report, after := healthFor(t, path, time.Now(), lid)
+	if report.exitCode() != 1 || !alertCode(after, "overdue") ||
+		len(after.Alerts) != 1 || after.Alerts[0].Key != before.Alerts[0].Key ||
+		after.LastScheduled == nil || after.LastScheduled.ID != rid ||
+		after.LastScheduled.ScheduledFor == nil || *after.LastScheduled.ScheduledFor != due ||
+		after.UnrecoveredOverdue == nil || after.UnrecoveredOverdue.ID != rid ||
+		after.LastVerifiedEffect != nil || after.NextExpected == nil || *after.NextExpected <= due {
+		t.Fatalf("overdue evidence disappeared after restart: before=%+v after=%+v", before, after)
+	}
+
+	var count int
+	if err := a.db.QueryRow("SELECT COUNT(*) FROM runs WHERE loop_id=?", lid).Scan(&count); err != nil || count != 1 {
+		t.Fatalf("coalescing unexpectedly replayed work: count=%d err=%v", count, err)
+	}
+	// An independently executed manual command and a later failed on-time
+	// scheduled attempt are not scheduler recovery.
+	run, executor, err := a.claim(lid, "manual", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := a.finish(run, executor); got.Status != "succeeded" || got.ScheduledFor != nil {
+		t.Fatalf("manual receipt: %+v", got)
+	}
+	_, after = healthFor(t, path, time.Now(), lid)
+	if !alertCode(after, "overdue") || after.UnrecoveredOverdue.ID != rid {
+		t.Fatalf("manual run cleared overdue: %+v", after)
+	}
+	delete(a.cfg.Executors, "success")
+	if _, err := a.db.Exec("UPDATE loops SET next_run=? WHERE id=?", now()-1, lid); err != nil {
+		t.Fatal(err)
+	}
+	run, executor, err = a.claim(lid, "schedule", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := a.finish(run, executor); got.Status != "failed" {
+		t.Fatalf("negative fixture: %+v", got)
+	}
+	_, after = healthFor(t, path, time.Now(), lid)
+	if !alertCode(after, "failed") || !alertCode(after, "overdue") || after.UnrecoveredOverdue.ID != rid {
+		t.Fatalf("failed attempt hid late occurrence: %+v", after)
+	}
+	// Pausing a schedule is not proof of recovery.
+	l, err := scanLoop(a.db.QueryRow("SELECT "+loopCols+" FROM loops WHERE id=?", lid))
+	if err != nil {
+		t.Fatal(err)
+	}
+	l.Enabled = false
+	a.cfg = testConfig(t)
+	if _, err := a.loopSave(l, false); err != nil {
+		t.Fatal(err)
+	}
+	_, after = healthFor(t, path, time.Now(), lid)
+	if after.Enabled || !alertCode(after, "overdue") {
+		t.Fatalf("pause hid late occurrence: %+v", after)
+	}
+	l.Enabled = true
+	if _, err := a.loopSave(l, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.db.Exec("UPDATE loops SET next_run=? WHERE id=?", now()-1, lid); err != nil {
+		t.Fatal(err)
+	}
+	run, executor, err = a.claim(lid, "schedule", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := a.finish(run, executor); got.Status != "succeeded" {
+		t.Fatalf("recovery fixture: %+v", got)
+	}
+	report, after = healthFor(t, path, time.Now(), lid)
+	if report.exitCode() != 0 || after.UnrecoveredOverdue != nil || after.LastVerifiedEffect != nil {
+		t.Fatalf("on-time schedule did not recover health: %+v", after)
+	}
+	// The original evidence remains after recovery and another reopen.
+	a.close()
+	a, err = openApp(path, "127.0.0.1:8796", cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stored, err := scanRun(a.db.QueryRow("SELECT "+runCols+" FROM runs WHERE id=?", rid))
+	if err != nil || stored.ScheduledFor == nil || *stored.ScheduledFor != due || stored.Status != "succeeded" {
+		t.Fatalf("durable occurrence lost: %+v %v", stored, err)
+	}
+}
+
+func TestHealthUnobservedLateDryOccurrence(t *testing.T) {
+	a, path, _ := testApp(t)
+	defer a.close()
+	lid := addLoop(t, a, "success", "schedule", true, true)
+	due := now() - 300
+	if _, err := a.db.Exec("UPDATE loops SET next_run=? WHERE id=?", due, lid); err != nil {
+		t.Fatal(err)
+	}
+	// No watchdog observation before admission. The original due time
+	// must be persisted by the scheduler, not inferred by an adapter.
+	run, e, err := a.claim(lid, "schedule", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := a.finish(run, e); got.Status != "dry-run" || got.ScheduledFor == nil || *got.ScheduledFor != due {
+		t.Fatalf("wrong receipt: %+v", got)
+	}
+	report, l := healthFor(t, path, time.Now(), lid)
+	if report.exitCode() != 1 || !alertCode(l, "overdue") || l.UnrecoveredOverdue == nil || *l.UnrecoveredOverdue.ScheduledFor != due || l.LastExecutionSuccess != nil || l.LastVerifiedEffect != nil {
+		t.Fatalf("unobserved late dry admission not visible: %+v", l)
+	}
+	if _, err := a.db.Exec("UPDATE loops SET next_run=? WHERE id=?", now()-1, lid); err != nil {
+		t.Fatal(err)
+	}
+	run, e, err = a.claim(lid, "schedule", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := a.finish(run, e); got.Status != "dry-run" {
+		t.Fatal(got.Status)
+	}
+	report, l = healthFor(t, path, time.Now(), lid)
+	if report.exitCode() != 0 || l.State != "dry-run-receipt" || l.UnrecoveredOverdue != nil || l.LastExecutionSuccess != nil || l.LastVerifiedEffect != nil {
+		t.Fatalf("dry scheduling recovery claimed effect or failed: %+v", l)
+	}
+}
+
+func TestScheduledForLegacyMigration(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "legacy.db")
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacy := strings.Replace(schema, ",scheduled_for INTEGER", "", 1)
+	if _, err = db.Exec(legacy); err != nil {
+		t.Fatal(err)
+	}
+	at := now()
+	if _, err = db.Exec("INSERT INTO systems VALUES('sys','Fixture','Goal',''); INSERT INTO loops(id,system_id,name,trigger,interval_min,executor,definition,authority,evaluation,enabled,dry,next_run) VALUES('loop','sys','Fixture','schedule',1,'success','','','',1,0,?)", at+60); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.Exec("INSERT INTO runs(id,loop_id,started,finished,source,dry,status,output,version,executor,executor_digest,exit_code) VALUES('legacy','loop',?,?,'schedule',0,'succeeded','old-output',1,'success','old-digest',0)", at-8, at-5); err != nil {
+		t.Fatal(err)
+	}
+	if err = db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if report := readHealth(path, time.Now(), healthTestGrace, healthTestStale); report.exitCode() != 2 {
+		t.Fatalf("unmigrated predecessor must be unknown: %+v", report)
+	}
+	after, err := os.ReadFile(path)
+	if err != nil || !bytes.Equal(before, after) {
+		t.Fatal("read-only health changed legacy db")
+	}
+	cfg := testConfig(t)
+	a, err := openApp(path, "127.0.0.1:8796", cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { a.close() }()
+	old, err := scanRun(a.db.QueryRow("SELECT " + runCols + " FROM runs WHERE id='legacy'"))
+	if err != nil || old.ScheduledFor != nil || old.Output != "old-output" || old.ExitCode == nil || *old.ExitCode != 0 {
+		t.Fatalf("legacy receipt changed: %+v %v", old, err)
+	}
+	_, l := healthFor(t, path, time.Now(), "loop")
+	if l.LastScheduled == nil || l.LastScheduled.ScheduledFor != nil || l.UnrecoveredOverdue != nil {
+		t.Fatalf("invented legacy occurrence: %+v", l)
+	}
+	due := now() - 300
+	if _, err = a.db.Exec("UPDATE loops SET next_run=? WHERE id='loop'", due); err != nil {
+		t.Fatal(err)
+	}
+	run, e, err := a.claim("loop", "schedule", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := a.finish(run, e); got.Status != "succeeded" {
+		t.Fatal(got.Status)
+	}
+	a.close()
+	a, err = openApp(path, "127.0.0.1:8796", cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, l = healthFor(t, path, time.Now(), "loop")
+	if l.UnrecoveredOverdue == nil || l.UnrecoveredOverdue.ScheduledFor == nil || *l.UnrecoveredOverdue.ScheduledFor != due {
+		t.Fatalf("new occurrence lost on migration reopen: %+v", l)
+	}
+	old, err = scanRun(a.db.QueryRow("SELECT " + runCols + " FROM runs WHERE id='legacy'"))
+	if err != nil || old.ScheduledFor != nil {
+		t.Fatalf("legacy timestamp changed on second open: %+v %v", old, err)
+	}
+}
+
+// Pending and admitted checks must agree at the persisted Unix-second
+// precision. A subsecond poll cannot prove a whole extra second elapsed.
+func TestHealthOverdueStoredSecondBoundary(t *testing.T) {
+	for _, grace := range []time.Duration{2 * time.Minute, 1500 * time.Millisecond, 0} {
+		t.Run(grace.String(), func(t *testing.T) {
+			a, path, _ := testApp(t)
+			defer a.close()
+			due := now() - 600
+			boundary := time.Unix(due+int64(grace/time.Second)+1, 0)
+			lookup := func(at time.Time, lid string) healthLoop {
+				t.Helper()
+				r := readHealth(path, at, grace, healthTestStale)
+				for _, l := range r.Loops {
+					if l.ID == lid {
+						return l
+					}
+				}
+				t.Fatal(r)
+				return healthLoop{}
+			}
+			pending := func() string {
+				t.Helper()
+				lid := addLoop(t, a, "success", "schedule", false, true)
+				if _, err := a.db.Exec("UPDATE loops SET next_run=? WHERE id=?", due, lid); err != nil {
+					t.Fatal(err)
+				}
+				return lid
+			}
+			admitAt := func(lid string, started int64) {
+				t.Helper()
+				// Fixed-clock fixture. The real claim/finish path is
+				// separately tested by TestHealthLateOccurrenceSurvivesRestart.
+				id := seedReceipt(t, a, lid, "schedule", "succeeded", started, &started, 1, false)
+				if _, err := a.db.Exec("UPDATE runs SET scheduled_for=? WHERE id=?", due, id); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := a.db.Exec("UPDATE loops SET next_run=? WHERE id=?", started+60, lid); err != nil {
+					t.Fatal(err)
+				}
+			}
+			early := pending()
+			at := boundary.Add(-time.Nanosecond)
+			if got := lookup(at, early); len(got.Alerts) != 0 {
+				t.Fatalf("fractional pending alert cannot be retained at stored-second precision: %+v", got)
+			}
+			admitAt(early, at.Unix())
+			if got := lookup(at, early); len(got.Alerts) != 0 {
+				t.Fatalf("within-boundary admission became overdue: %+v", got)
+			}
+			late := pending()
+			before := lookup(boundary, late)
+			if len(before.Alerts) != 1 || !alertCode(before, "overdue") {
+				t.Fatalf("boundary did not alert: %+v", before)
+			}
+			admitAt(late, boundary.Unix())
+			after := lookup(boundary, late)
+			if len(after.Alerts) != 1 || after.Alerts[0].Key != before.Alerts[0].Key || after.UnrecoveredOverdue == nil {
+				t.Fatalf("boundary admission lost overdue key: before=%+v after=%+v", before, after)
+			}
+		})
+	}
+}
