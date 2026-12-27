@@ -42,3 +42,27 @@ autonomy agent status
 ```
 
 Activation schedules future work; it is not a manual live run. The API may reject a revoked/expired token, unowned loop, missing execution grant or stale version. A successful activation receipt is an applied proposal, not a verified effect. The mission and status output preserve the service's `live_bindings` array (active, paused or held), authorized version, held reason and review-required flag. Older API-first versions omit that field; do not infer activation capability from its absence. Pause before editing an active agent-owned loop. An ordinary pre-admission hold needs the condition resolved and explicit reactivation. A failed, interrupted or timed-out grant-admitted run has review_required and needs owner reconciliation/takeover before separate owner execution. Do not automatically retry or bypass it.
+
+### Explicit handoffs (local candidate)
+
+`autonomy agent handoff list` reads the scoped mission handoff queue.
+Use the durable source run ID and explicit stable action ID; never assume an
+outcome's free-text next action was dispatched.
+
+```sh
+printf '%s' '{"source_run_id":"SOURCE_RUN_ID","action_id":"verify-001","next_action":"Verify one local artifact","acceptance":"Expected digest matches"}' |
+  autonomy agent handoff create
+
+printf '%s' '{"request_id":"claim-001","expected_version":1,"loop_id":"VERIFIER_LOOP_ID"}' |
+  autonomy agent handoff claim HANDOFF_ID
+
+printf '%s' '{"request_id":"resolve-001","expected_version":2,"status":"held","evidence":"Artifact missing; stop for review"}' |
+  autonomy agent handoff resolve HANDOFF_ID
+```
+
+For completed resolution, replace held with completed, provide a distinct
+successful actual `verification_run_id` on the pinned verifier loop after
+claim, and report the observed acceptance evidence. Use the existing
+owner or explicitly granted scheduled execution path separately; claiming
+does not grant commands, schedule work or dispatch a job. No automated
+retry/reclaim or effect verification is provided.

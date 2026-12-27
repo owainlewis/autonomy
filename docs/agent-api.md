@@ -153,3 +153,47 @@ On each scheduled admission the runtime atomically checks the active grant, exec
 **Proof plan:** activate one synthetic fixture under a five-minute cadence and cap, wait for its actual scheduler receipt (source `schedule`, no provider effects), observe the separate binding, then verify cap hold/revocation and no new receipt. Inspect timestamps, executor version, output and held reason in the mission view. The standalone health watchdog reads loops and execution receipts; it does not independently alert on a pre-admission binding hold such as a cap. Inspect mission bindings separately. Do not call a rejected activation, dry receipt or self-reported outcome a verified business success. This is a candidate feature pending integrated verification; the next release must include real scheduled evidence, not just passing route tests.
 
 Provider integrations, arbitrary command execution, shared team authentication, a generic MCP transport, and remote deployment remain out of scope. Neither the draft nor recurring grant can silently expand its own authority.
+
+## Claimable handoffs (local candidate)
+
+A reported outcome's `next_action` is still untrusted text, not executable
+work or automatic dispatch. A planner may explicitly create a durable metadata
+handoff from a successful real run in its own mission that has a recorded
+outcome. Use a stable caller-chosen action ID within that source run, and
+write the expected acceptance evidence. An identical source-run/action pair
+and payload returns the existing handoff, even after resolution; changed
+payload conflicts. The list appears as `handoffs` in the existing mission views.
+
+| Scoped agent route | Request and purpose |
+| --- | --- |
+| `POST /api/agent/handoffs` | `{"source_run_id":"…","action_id":"verify-001","next_action":"Verify the artifact","acceptance":"Bytes match the expected digest"}` — create pending v1, no command |
+| `POST /api/agent/handoffs/{id}/claim` | `{"request_id":"claim-001","expected_version":1,"loop_id":"…"}` — bind one pending item to one explicitly selected existing verifier loop and grant, claimed v2 |
+| `POST /api/agent/handoffs/{id}/resolve` | `{"request_id":"resolve-001","expected_version":2,"status":"completed","verification_run_id":"…","evidence":"Compared expected and observed bytes"}` — report completion, or use `held` and a reason for failed/unknown work |
+| Owner `POST /api/missions/{system_id}/handoffs/{id}/hold` | Same resolve payload with `status:"held"`, exact current version and evidence; no verification run required for an unknown outcome |
+
+All mutations use the existing mission token (or owner session for hold)
+and one database transaction. There is one active claim per verification
+loop; repeated identical claim/resolve IDs return the current same record,
+conflicting or stale requests fail closed. A claim only records responsibility
+and binds an existing owner-managed or grant-owned loop in executor scope;
+it cannot create, enable, execute or change that loop or extend permissions.
+For an agent-owned scheduled verifier, activate its approved exact revision
+before claiming, and leave it unchanged until resolving. Completing requires
+a distinct successful real receipt on the bound loop's exact revision and
+configured executor digest, created after claim; an agent-owned verifier's
+receipt also needs its actual grant admission. Earlier receipts, dry/failed
+runs, mismatched revisions and reused completion receipts are rejected.
+An owner may inspect and hold an abandoned pending or claimed item explicitly.
+There is no lease expiry, automatic requeue, retry, reclaim, delete-item or
+automatic effect verification; an expired/revoked claimant's work stays
+claimed until the owner records a hold. Held and completed are terminal.
+
+The mission view includes source and verification run IDs, actor, status,
+version and resolution evidence. `verified_effect` remains null. A recorded
+handoff claim/resolution cannot prove the command executed the intended
+business action: the worker still needs to inspect the actual artifact and
+report the acceptance evidence. Use deterministic checks or an independent
+review where valuable. A denied or uncertain run must not be treated as
+completed. Handoff history is bounded to 200 items per mission; prune a
+disposable mission only through the existing owner controls when no evidence
+is needed. This feature is not a new scheduler or permission grant.

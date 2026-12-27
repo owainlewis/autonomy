@@ -231,3 +231,26 @@ func TestAgentCLIStatusIncludesBindingAndHeldReason(t *testing.T) {
 		}
 	}
 }
+
+func TestAgentHandoffRequestsStayScoped(t *testing.T) {
+	for _, x := range []struct {
+		args       []string
+		body, path string
+	}{
+		{[]string{"handoff", "create"}, `{"source_run_id":"r1","action_id":"a1","next_action":"inspect","acceptance":"check"}`, "/api/agent/handoffs"},
+		{[]string{"handoff", "claim", "h1"}, `{"request_id":"claim","expected_version":1,"loop_id":"l1"}`, "/api/agent/handoffs/h1/claim"},
+		{[]string{"handoff", "resolve", "h1"}, `{"request_id":"resolve","expected_version":2,"status":"held","evidence":"unknown"}`, "/api/agent/handoffs/h1/resolve"},
+	} {
+		r, err := agentCommand(x.args, strings.NewReader(x.body))
+		if err != nil || r.method != "POST" || r.path != x.path {
+			t.Fatalf("%v %v", r, err)
+		}
+	}
+	if _, err := agentCommand([]string{"handoff", "claim", "h1"}, strings.NewReader(`{"command":"arbitrary","request_id":"claim","expected_version":1,"loop_id":"l1"}`)); err == nil {
+		t.Fatal("arbitrary field accepted")
+	}
+	r, err := agentCommand([]string{"handoff", "list"}, strings.NewReader(""))
+	if err != nil || r.projection != "handoffs" || r.method != "GET" {
+		t.Fatalf("%v %v", r, err)
+	}
+}
