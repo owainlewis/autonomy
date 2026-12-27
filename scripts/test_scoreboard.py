@@ -35,9 +35,9 @@ assert.equal(s.next.label,"Last reported blocker");
 assert.equal(s.next.text,"Needs human decision");
 assert.equal(s.next.detail,"Reported next: Review draft");
 assert.equal(s.next.owner,"Action owner not recorded");
-assert.equal(s.next.wake.name,"Triage");
+assert.equal(s.next.wake,null);assert.equal(s.next.missionWake.name,"Triage");
 s=scoreboardSummary({...system,loops:[{...loop,enabled:false,next_run:null}]},{...mission,outcomes:[o]},"",100);
-assert.equal(s.status,"Handoff gap");assert.equal(s.next.wake,null);
+assert.equal(s.status,"Reported blocker");assert.equal(s.next.wake,null);
 s=scoreboardSummary(system,{...mission,outcomes:[{...o,verified_effect:96}]},"",100);
 assert.equal(s.outcome.label,"Verification recorded");
 s=scoreboardSummary(system,{...mission,outcomes:[{...o,outcome:"Older verified",created_at:90,verified_effect:91},{...o,outcome:"Newest report",created_at:99,verified_effect:null}]},"",100);
@@ -71,10 +71,10 @@ const claimed={...handoff,status:"claimed",claimed_by:"a",claimed_at:100,verific
 s=scoreboardSummary(paused,{...mission,handoffs:[claimed],agents:[{id:"a",name:"Verifier",expires_at:120}]},"",100);
 assert.equal(s.status,"Claimed");assert.equal(s.next.owner,"Claimed by Verifier");assert.equal(s.next.wake,null);
 s=scoreboardSummary(paused,{...mission,handoffs:[claimed],agents:[{id:"a",name:"Verifier",expires_at:99}]},"",100);
-assert.equal(s.next.owner,"Claimed by Verifier (expired)");
+assert.equal(s.next.owner,"Claimed by Verifier (expired)");assert.equal(s.status,"Review required");
 const done={...claimed,status:"completed",resolved_at:102,resolution_evidence:"Compared",verified_effect:null};
 s=scoreboardSummary(paused,{...mission,handoffs:[done],outcomes:[o]},"",103);
-assert.equal(s.status,"Handoff gap");assert.equal(s.next.label,"Completed · reported");assert.match(s.next.detail,/not independently verified/);assert.equal(s.next.handoffMissing,"No further handoff recorded");
+assert.equal(s.status,"Handoff gap");assert.equal(s.next.label,"Completed · receipt unavailable");assert.match(s.next.reason,/not available/);assert.equal(s.next.handoffMissing,"No further handoff recorded");
 const held={...claimed,status:"held",resolved_at:103,resolution_evidence:"Artifact unknown"};
 s=scoreboardSummary(paused,{...mission,handoffs:[held,done]},"",104);
 assert.equal(s.status,"Handoff held");assert.match(s.next.detail,/Artifact unknown/);
@@ -83,6 +83,50 @@ assert.equal(s.status,"Unavailable");assert.equal(s.next.text,"Workspace could n
 s=scoreboardSummary(paused,{...mission,handoffs:[{...handoff,status:"unexpected"}]},"",100);
 assert.equal(s.status,"Unknown");
 
+"""
+        subprocess.run(["node","-e",js],check=True)
+
+    def test_completion_and_continuation_guard(self):
+        html=Path("index.html").read_text()
+        src=html.split("// SCOREBOARD_MODEL_START",1)[1].split("// SCOREBOARD_MODEL_END",1)[0]
+        js=src+r"""
+const assert=require("node:assert/strict");
+const unrelated={id:"other",name:"Unrelated wake",trigger:"schedule",enabled:true,dry:false,next_run:130,version:1,runs:[]};
+const verifier={id:"check",name:"Verifier",trigger:"manual",enabled:false,dry:true,version:4,runs:[]};
+const system={id:"s",name:"Queue",goal:"Test",loops:[unrelated,verifier]};
+const agent={id:"a",name:"Reviewer",expires_at:200,revoked_at:null};
+const h={id:"h",status:"claimed",next_action:"Inspect exact artifact",acceptance:"Compare SHA",created_at:95,claimed_at:98,claimed_by:"a",verification_loop_id:"check",verification_version:4,verification_digest:"digest"};
+const mission={outcomes:[],proposals:[],live_bindings:[],agents:[agent],handoffs:[h]};
+let s=scoreboardSummary(system,mission,"",100);
+assert.equal(s.next.wake,null); // unrelated scheduled loop is not a handoff wake
+assert.equal(s.next.missionWake.name,"Unrelated wake");
+assert.match(s.next.ownerAction,/explicitly run|schedule the verifier/i);
+assert.match(s.next.reason,/no scheduled verification/i);
+const exact={...verifier,trigger:"schedule",enabled:true,dry:false,next_run:160};
+s=scoreboardSummary({...system,loops:[unrelated,exact]},mission,"",100);
+assert.equal(s.next.wake.name,"Verifier");assert.equal(s.next.wake.time,160);
+assert.match(s.next.reason,/schedule recorded/i);
+for(const bad of [{...agent,expires_at:99},{...agent,revoked_at:99}]){
+ s=scoreboardSummary({...system,loops:[unrelated,exact]},{...mission,agents:[bad]},"",100);
+ assert.equal(s.status,"Review required");assert.equal(s.next.wake,null);assert.match(s.next.ownerAction,/hold|review/i);
+}
+s=scoreboardSummary({...system,loops:[unrelated,{...exact,version:5}]},mission,"",100);
+assert.equal(s.status,"Review required");assert.equal(s.next.wake,null);assert.match(s.next.reason,/revision changed/i);
+const done={...h,status:"completed",resolved_at:105,verification_run_id:"v",resolution_evidence:"Compared local bytes",verified_effect:null};
+s=scoreboardSummary(system,{...mission,handoffs:[done]},"",106);
+assert.equal(s.next.label,"Completed · receipt unavailable");assert.match(s.next.ownerAction,/inspect|review/i);assert.equal(s.next.wake,null);
+const vr={id:"v",started:99,status:"succeeded",dry:false,exit_code:0,finished:104,version:4,executor_digest:"digest"};
+s=scoreboardSummary({...system,loops:[unrelated,{...exact,runs:[vr]}]},mission,"",106);
+assert.equal(s.next.wake,null);assert.match(s.next.ownerAction,/do not repeat/);
+s=scoreboardSummary({...system,loops:[unrelated,{...verifier,runs:[vr]}]},{...mission,handoffs:[done]},"",106);
+assert.equal(s.next.label,"Completed · reported");assert.match(s.next.reason,/not independently verified/i);assert.equal(s.next.text,"No next action recorded");assert.equal(s.next.wake,null);
+const outcome={run_id:"r",loop_id:"other",outcome:"Done",evidence:"",next_action:"Review PR",blocker:"",created_at:101,verified_effect:null};
+s=scoreboardSummary(system,{...mission,handoffs:[],outcomes:[outcome]},"",106);
+assert.equal(s.outcome.label,"Reported · evidence missing");assert.equal(s.status,"Handoff gap");assert.equal(s.next.wake,null);assert.match(s.next.ownerAction,/assign/i);
+s=scoreboardSummary({...system,loops:[{...unrelated,runs:[{id:"running",status:"running",started:105,dry:false}]},verifier]},{...mission,handoffs:[],outcomes:[outcome]},"",106);
+assert.equal(s.status,"Running");assert.equal(s.next.wake,null);
+s=scoreboardSummary(system,{...mission,handoffs:[],outcomes:[{...outcome,blocker:"Approval unavailable"}]},"",106);
+assert.equal(s.status,"Reported blocker");assert.match(s.next.reason,/not independently verified/i);assert.match(s.next.ownerAction,/verify/i);
 """
         subprocess.run(["node","-e",js],check=True)
 
