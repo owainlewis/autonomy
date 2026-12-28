@@ -122,10 +122,25 @@ with tempfile.TemporaryDirectory(prefix="autonomy-health-proof-") as temporary_r
                 saved_db.rename(db)
             assert poll(missing_state,missing_server.server_port)==0
         assert missing_items[0]["key"]!=missing_items[1]["key"]
+        # Loop sentinel identity is constant in the watchdog report, but separate
+        # proved recoveries delimit separately actionable episodes.
+        sentinel_server,sentinel_items=receiver();servers.append(sentinel_server)
+        sentinel_state=root/"sentinel.sqlite"
+        for episode in range(2):
+            mutate("UPDATE loops SET next_run=NULL WHERE id='fixture-loop'")
+            assert poll(sentinel_state,sentinel_server.server_port)==2
+            assert poll(sentinel_state,sentinel_server.server_port)==2
+            assert len(sentinel_items)==episode+1
+            mutate("UPDATE loops SET next_run=? WHERE id='fixture-loop'",(int(time.time())+1,))
+            app=start_app(); wait_count(4+episode); stop_app(app)
+            assert poll(sentinel_state,sentinel_server.server_port)==0
+        assert sentinel_items[0]["source_key"]==sentinel_items[1]["source_key"]
+        assert sentinel_items[0]["key"]!=sentinel_items[1]["key"]
         result={"scheduler_pid_stopped":app.pid,"receipts":recovered,"alert":items[0],
             "delivered_alerts":len(items),"retry_delivered":len(retry_items),
             "uncertain_receiver_received":len(drop_items),"recovery":recovery,"pending_recovered":"resolved-unsent",
-            "unknown_episode_deliveries":len(missing_items),"checks":logs}
+            "unknown_episode_deliveries":len(missing_items),
+            "sentinel_episode_deliveries":len(sentinel_items),"checks":logs}
         (root/"proof-result.json").write_text(json.dumps(result,indent=2))
         print(json.dumps(result,indent=2))
     finally:

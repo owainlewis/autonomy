@@ -19,6 +19,10 @@ def snapshot(binary, db, grace):
         report = json.loads(result.stdout)
         if result.returncode != {"no-alerts": 0, "attention": 1, "unknown": 2}[report["status"]]:
             raise ValueError("exit/report mismatch")
+        if not isinstance(report.get("loops"), list) or not isinstance(report.get("checked_at"), int):
+            raise ValueError("incomplete health report")
+        if report["status"] == "unknown" and not report["loops"] and not isinstance(report.get("error"), str):
+            raise ValueError("missing watchdog error")
         return report
     except (OSError, subprocess.TimeoutExpired, ValueError, KeyError, TypeError):
         return {"status": "unknown", "error": "Watchdog process/report unavailable; inspect locally.",
@@ -38,6 +42,22 @@ def confirmed_recovery(old, loop, grace):
             and (receipt.get("status") == "succeeded"
                  or (old.get("code") == "overdue" and receipt.get("status") == "dry-run"))
             and receipt.get("finished") is not None)
+
+def sentinel_key(store, loop, alert):
+    """Only sentinel conditions recycle. Concrete due/receipt keys never do."""
+    source_key = alert["key"]
+    if (alert["code"] not in ("missing-next-expected", "invalid-definition")
+            or source_key != f'{loop["id"]}:{alert["code"]}:current'):
+        return source_key
+    row = store.execute("SELECT episode FROM sentinels WHERE key=?", (source_key,)).fetchone()
+    episode = row[0] if row else 1
+    key = source_key if episode == 1 else f"{source_key}:episode:{episode}"
+    previous = store.execute("SELECT recovery FROM alerts WHERE key=?", (key,)).fetchone()
+    if previous and previous[0] is not None:
+        episode += 1
+        key = f"{source_key}:episode:{episode}"
+    store.execute("INSERT OR REPLACE INTO sentinels VALUES(?,?)", (source_key, episode))
+    return key
 
 def notify(binary, db, state, receiver, grace):
     target = urlsplit(receiver)
@@ -61,6 +81,7 @@ def notify(binary, db, state, receiver, grace):
             store.execute("""CREATE TABLE IF NOT EXISTS monitor(
                 id INTEGER PRIMARY KEY CHECK(id=1), episode INTEGER NOT NULL, unknown_active INTEGER NOT NULL)""")
             store.execute("INSERT OR IGNORE INTO monitor VALUES(1,0,0)")
+            store.execute("CREATE TABLE IF NOT EXISTS sentinels(key TEXT PRIMARY KEY, episode INTEGER NOT NULL)")
             identity = json.dumps([str(db_path), receiver, grace])
             previous = store.execute("SELECT identity FROM config").fetchone()
             if previous and previous[0] != identity:
@@ -87,8 +108,10 @@ def notify(binary, db, state, receiver, grace):
                 store.execute("UPDATE monitor SET unknown_active=0 WHERE id=1")
             for loop in loops.values():
                 for alert in loop["alerts"]:
-                    active[alert["key"]] = {
-                        **alert, "loop_id": loop["id"], "loop_name": loop["name"],
+                    key = sentinel_key(store, loop, alert)
+                    active[key] = {
+                        **alert, "key": key, "source_key": alert["key"],
+                        "loop_id": loop["id"], "loop_name": loop["name"],
                         "revision": loop["version"], "checked_at": report["checked_at"],
                         "next_expected": loop["next_expected"],
                         "last_scheduled_id": (loop.get("last_scheduled") or {}).get("id"),

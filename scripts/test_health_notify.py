@@ -156,6 +156,40 @@ class NotificationTest(unittest.TestCase):
         old["code"] = "failed"
         self.assertFalse(notify.confirmed_recovery(old, loop, 2))
 
+    def test_recurring_sentinel_preserves_real_receipt_keys(self):
+        port = self.receiver()
+        fault = report()
+        fault["loops"][0]["alerts"][0].update(
+            key="loop:missing-next-expected:current", code="missing-next-expected", level="unknown")
+        fault["status"] = "unknown"
+        self.assertEqual(self.run_adapter(port, fault), 2)
+        self.assertEqual(self.run_adapter(port, fault), 2)
+        self.assertEqual(len(self.items), 1)
+        quiet = report(False)
+        quiet["loops"][0]["last_scheduled"] = {
+            "id": "new", "version": 1, "source": "schedule", "scheduled_for": 101,
+            "started": 101, "finished": 102, "status": "succeeded"}
+        self.assertEqual(self.run_adapter(port, quiet), 0)
+        self.assertEqual(self.run_adapter(port, fault), 2)
+        self.assertEqual(self.run_adapter(port, fault), 2)
+        self.assertEqual(len(self.items), 2)
+        self.assertNotEqual(self.items[0][1], self.items[1][1])
+        self.assertEqual(self.items[0][1], "loop:missing-next-expected:current")
+        # The same concrete receipt/occurrence is not a new event.
+        normal = report()
+        self.assertEqual(self.run_adapter(port, normal), 1)
+        self.assertEqual(self.run_adapter(port, quiet), 0)
+        self.assertEqual(self.run_adapter(port, normal), 1)
+        self.assertEqual(len(self.items), 3)
+        self.assertEqual(self.items[-1][1], "loop:overdue:90")
+
+    def test_malformed_watchdog_report_is_unknown(self):
+        with patch.object(notify.subprocess, "run", return_value=notify.subprocess.CompletedProcess(
+                [], 0, stdout=b'{"status":"no-alerts","checked_at":100}')):
+            data = notify.snapshot("unused", self.db, 2)
+            self.assertEqual(data["status"], "unknown")
+            self.assertEqual(data["loops"], [])
+
     def test_destination_and_database_alias_rejected(self):
         with self.assertRaises(ValueError):
             notify.notify("unused", self.db, self.state, "http://example.test:80/alerts", 2)
