@@ -52,7 +52,7 @@ type agentRequest struct {
 }
 
 func agentCommand(args []string, in io.Reader) (agentRequest, error) {
-	bad := errors.New("usage: autonomy agent mission | status | context list|get KEY|upsert KEY | loop list|create|edit ID|pause ID|activate ID|dry-run ID | proposal list|create|edit ID|pause ID | receipt list")
+	bad := errors.New("usage: autonomy agent mission | status | context list|get KEY|upsert KEY | loop list|create|edit ID|pause ID|activate ID|dry-run ID | proposal list|create|edit ID|pause ID | receipt list | handoff list|create|claim ID|resolve ID")
 	get := agentRequest{method: "GET", path: "/api/agent/mission"}
 	if len(args) == 1 && (args[0] == "mission" || args[0] == "status") {
 		if args[0] == "status" {
@@ -81,6 +81,8 @@ func agentCommand(args []string, in io.Reader) (agentRequest, error) {
 			get.projection = "proposals"
 		case "receipt":
 			get.projection = "outcomes"
+		case "handoff":
+			get.projection = "handoffs"
 		default:
 			return agentRequest{}, bad
 		}
@@ -127,6 +129,30 @@ func agentCommand(args []string, in io.Reader) (agentRequest, error) {
 			return agentRequest{}, errors.New("current positive expected_version is required")
 		}
 		return agentRequest{method: "POST", path: "/api/agent/loops/" + key + "/activate", payload: v}, nil
+	}
+	if group == "handoff" {
+		switch {
+		case action == "create" && key == "":
+			var v handoffInput
+			if e := readAgentCLIInput(in, &v); e != nil {
+				return agentRequest{}, e
+			}
+			return agentRequest{method: "POST", path: "/api/agent/handoffs", payload: v}, nil
+		case action == "claim" && key != "":
+			var v handoffClaimInput
+			if e := readAgentCLIInput(in, &v); e != nil {
+				return agentRequest{}, e
+			}
+			return agentRequest{method: "POST", path: "/api/agent/handoffs/" + key + "/claim", payload: v}, nil
+		case action == "resolve" && key != "":
+			var v handoffResolveInput
+			if e := readAgentCLIInput(in, &v); e != nil {
+				return agentRequest{}, e
+			}
+			return agentRequest{method: "POST", path: "/api/agent/handoffs/" + key + "/resolve", payload: v}, nil
+		default:
+			return agentRequest{}, bad
+		}
 	}
 	if group != "loop" && group != "proposal" {
 		return agentRequest{}, bad

@@ -114,6 +114,7 @@ type MissionView struct {
 	Outcomes     []Outcome         `json:"outcomes"`
 	Agents       []MissionAgent    `json:"agents"`
 	LiveBindings []LiveBinding     `json:"live_bindings"`
+	Handoffs     []Handoff         `json:"handoffs"`
 }
 
 const proposalCols = "id,agent_id,request_id,direct,action,loop_id,expected_version,definition,executor_digest,status,created_at,resolved_at,applied_loop_id"
@@ -390,6 +391,9 @@ func (a *App) missionView(tx *sql.Tx, sid string, owner bool) (MissionView, erro
 		}
 	}
 	v.LiveBindings, err = bindingsFor(tx, sid)
+	if err == nil {
+		v.Handoffs, err = handoffsFor(tx, sid)
+	}
 	return v, err
 }
 func (d loopDefinition) asLoop(sid string) Loop {
@@ -663,6 +667,21 @@ func (a *App) agentRoute(w http.ResponseWriter, r *http.Request) {
 		if err = decode(w, r, &in); err == nil {
 			result, err = writeContext(tx, sid, p[3], in)
 		}
+	case r.Method == "POST" && r.URL.Path == "/api/agent/handoffs":
+		var in handoffInput
+		if err = decode(w, r, &in); err == nil {
+			result, err = createHandoff(tx, sid, ag, in)
+		}
+	case r.Method == "POST" && len(p) == 5 && p[2] == "handoffs" && p[4] == "claim":
+		var in handoffClaimInput
+		if err = decode(w, r, &in); err == nil {
+			result, err = a.claimHandoff(tx, sid, ag, p[3], in)
+		}
+	case r.Method == "POST" && len(p) == 5 && p[2] == "handoffs" && p[4] == "resolve":
+		var in handoffResolveInput
+		if err = decode(w, r, &in); err == nil {
+			result, err = resolveHandoff(tx, sid, ag.ID, p[3], false, in)
+		}
 	case r.Method == "POST" && r.URL.Path == "/api/agent/proposals":
 		var in proposalInput
 		if err = decode(w, r, &in); err == nil {
@@ -740,6 +759,11 @@ func (a *App) ownerMissionRoute(w http.ResponseWriter, r *http.Request, p []stri
 			err = holdLiveGrant(tx, p[4], "agent grant revoked")
 		}
 		result = map[string]string{"id": p[4]}
+	case len(p) == 6 && p[3] == "handoffs" && p[5] == "hold" && r.Method == "POST":
+		var in handoffResolveInput
+		if err = decode(w, r, &in); err == nil {
+			result, err = resolveHandoff(tx, sid, "owner", p[4], true, in)
+		}
 	case len(p) == 6 && p[3] == "loops" && p[5] == "takeover" && r.Method == "POST":
 		var in struct {
 			ExpectedVersion int `json:"expected_version"`
