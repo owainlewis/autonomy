@@ -106,6 +106,56 @@ class NotificationTest(unittest.TestCase):
         self.assertEqual(self.row()[0], "uncertain")
         self.assertEqual(len(self.items), 1)
 
+    def test_watchdog_unknown_episodes_are_distinct(self):
+        port = self.receiver()
+        unknown = {"status": "unknown", "checked_at": 100,
+                   "error": "Database missing", "loops": []}
+        self.assertEqual(self.run_adapter(port, unknown), 2)
+        self.assertEqual(self.run_adapter(port, unknown), 2)
+        self.assertEqual(len(self.items), 1)
+        self.assertEqual(self.run_adapter(port, report(False)), 0)
+        self.assertEqual(self.run_adapter(port, unknown), 2)
+        self.assertEqual(self.run_adapter(port, unknown), 2)
+        self.assertEqual(len(self.items), 2)
+        self.assertNotEqual(self.items[0][1], self.items[1][1])
+
+    def test_pending_recovery_resolves_only_definitely_unsent(self):
+        with socket.socket() as connection:
+            connection.bind(("127.0.0.1", 0))
+            port = connection.getsockname()[1]
+        self.assertEqual(self.run_adapter(port), 2)
+        self.assertEqual(self.row()[0], "pending")
+        quiet = report(False)
+        receipt = {"id": "new", "version": 1, "source": "schedule",
+                   "scheduled_for": 101, "started": 101, "finished": 102,
+                   "status": "succeeded"}
+        quiet["loops"][0]["last_scheduled"] = receipt
+        self.assertEqual(self.run_adapter(port, quiet), 0)
+        self.assertEqual(self.row()[0], "resolved-unsent")
+        self.assertEqual(json.loads(self.row()[1])["verified_effect"], None)
+        self.assertEqual(self.items, [])
+        with closing(sqlite3.connect(self.state)) as db:
+            db.execute("UPDATE alerts SET state='uncertain',recovery=NULL")
+            db.commit()
+        self.assertEqual(self.run_adapter(port, quiet), 2)
+        self.assertEqual(self.row()[0], "uncertain")
+
+    def test_recovery_is_scheduler_only_and_same_revision(self):
+        old = {"code": "overdue", "revision": 1, "checked_at": 100,
+               "last_scheduled_id": "old"}
+        loop = report(False)["loops"][0]
+        loop["last_scheduled"] = {"id": "new", "version": 2, "source": "schedule",
+                                  "scheduled_for": 101, "started": 101,
+                                  "finished": 102, "status": "succeeded"}
+        loop["version"] = 2
+        self.assertFalse(notify.confirmed_recovery(old, loop, 2))
+        loop["version"] = loop["last_scheduled"]["version"] = 1
+        loop["last_scheduled"]["status"] = "dry-run"
+        loop["state"] = "dry-run-receipt"
+        self.assertTrue(notify.confirmed_recovery(old, loop, 2))
+        old["code"] = "failed"
+        self.assertFalse(notify.confirmed_recovery(old, loop, 2))
+
     def test_destination_and_database_alias_rejected(self):
         with self.assertRaises(ValueError):
             notify.notify("unused", self.db, self.state, "http://example.test:80/alerts", 2)

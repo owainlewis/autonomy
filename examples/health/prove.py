@@ -92,6 +92,9 @@ with tempfile.TemporaryDirectory(prefix="autonomy-health-proof-") as temporary_r
         assert poll(unknown_state,drop_server.server_port)==2 and len(drop_items)==1
         assert state_row(unknown_state)[0][1]=="uncertain"
         assert poll(unknown_state,drop_server.server_port)==2 and len(drop_items)==1
+        # A pre-send refusal that recovers before delivery must not stay stuck.
+        unsent_state=root/"unsent.sqlite"; unsent_port=port()
+        assert poll(unsent_state,unsent_port)==2 and state_row(unsent_state)[0][1]=="pending"
         # Existing overdue occurrence must remain active after late admission.
         app=start_app(); late=wait_count(2); stop_app(app)
         assert poll(state,receiver_port)==1 and len(items)==1 and state_row(state)[0][2] is None
@@ -102,9 +105,27 @@ with tempfile.TemporaryDirectory(prefix="autonomy-health-proof-") as temporary_r
         recovery=json.loads(state_row(state)[0][2])
         assert recovery["receipt"]["id"]==recovered[-1][0] and recovery["verified_effect"] is None
         assert poll(state,receiver_port)==0 and len(items)==1
+        assert poll(unsent_state,unsent_port)==0 and state_row(unsent_state)[0][1]=="resolved-unsent"
+        assert poll(unknown_state,drop_server.server_port)==2 and len(drop_items)==1
+        assert state_row(unknown_state)[0][1]=="uncertain"
+        # Two independent watchdog-wide unreadable episodes, each observed twice.
+        # Renaming only the stopped, private fixture does not touch any real DB.
+        missing_server,missing_items=receiver();servers.append(missing_server)
+        missing_state=root/"missing.sqlite"; saved_db=root/"temporarily-unavailable.sqlite"
+        for episode in range(2):
+            db.rename(saved_db)
+            try:
+                assert poll(missing_state,missing_server.server_port)==2
+                assert poll(missing_state,missing_server.server_port)==2
+                assert len(missing_items)==episode+1
+            finally:
+                saved_db.rename(db)
+            assert poll(missing_state,missing_server.server_port)==0
+        assert missing_items[0]["key"]!=missing_items[1]["key"]
         result={"scheduler_pid_stopped":app.pid,"receipts":recovered,"alert":items[0],
             "delivered_alerts":len(items),"retry_delivered":len(retry_items),
-            "uncertain_receiver_received":len(drop_items),"recovery":recovery,"checks":logs}
+            "uncertain_receiver_received":len(drop_items),"recovery":recovery,"pending_recovered":"resolved-unsent",
+            "unknown_episode_deliveries":len(missing_items),"checks":logs}
         (root/"proof-result.json").write_text(json.dumps(result,indent=2))
         print(json.dumps(result,indent=2))
     finally:

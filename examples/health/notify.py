@@ -30,12 +30,13 @@ def confirmed_recovery(old, loop, grace):
             and loop.get("state") in ("execution-receipt", "dry-run-receipt")
             and not loop.get("alerts") and receipt
             and receipt.get("id") != old.get("last_scheduled_id")
-            and receipt.get("version") == loop.get("version")
+            and receipt.get("version") == loop.get("version") == old.get("revision")
             and receipt.get("source") == "schedule"
             and receipt.get("scheduled_for") is not None
             and receipt["started"] >= old["checked_at"]
             and receipt["started"] - receipt["scheduled_for"] <= grace
-            and receipt.get("status") in ("succeeded", "dry-run")
+            and (receipt.get("status") == "succeeded"
+                 or (old.get("code") == "overdue" and receipt.get("status") == "dry-run"))
             and receipt.get("finished") is not None)
 
 def notify(binary, db, state, receiver, grace):
@@ -57,6 +58,9 @@ def notify(binary, db, state, receiver, grace):
             store.execute("""CREATE TABLE IF NOT EXISTS alerts(
                 key TEXT PRIMARY KEY, payload TEXT NOT NULL,
                 state TEXT NOT NULL, recovery TEXT)""")
+            store.execute("""CREATE TABLE IF NOT EXISTS monitor(
+                id INTEGER PRIMARY KEY CHECK(id=1), episode INTEGER NOT NULL, unknown_active INTEGER NOT NULL)""")
+            store.execute("INSERT OR IGNORE INTO monitor VALUES(1,0,0)")
             identity = json.dumps([str(db_path), receiver, grace])
             previous = store.execute("SELECT identity FROM config").fetchone()
             if previous and previous[0] != identity:
@@ -68,10 +72,19 @@ def notify(binary, db, state, receiver, grace):
             report = snapshot(binary, str(db_path), grace)
             active = {}
             loops = {loop["id"]: loop for loop in report["loops"]}
-            if report["status"] == "unknown" and not loops:
-                active["watchdog:unknown"] = {"key": "watchdog:unknown",
-                    "code": "unknown", "level": "unknown", "detail": report["error"],
-                    "checked_at": report["checked_at"]}
+            watchdog_unknown = report["status"] == "unknown" and not loops
+            episode, unknown_active = store.execute(
+                "SELECT episode,unknown_active FROM monitor WHERE id=1").fetchone()
+            if watchdog_unknown:
+                if not unknown_active:
+                    episode += 1
+                    store.execute("UPDATE monitor SET episode=?,unknown_active=1 WHERE id=1", (episode,))
+                key = f"watchdog:unknown:{episode}"
+                active[key] = {"key": key, "scope": "watchdog", "code": "unknown",
+                               "level": "unknown", "detail": report["error"],
+                               "checked_at": report["checked_at"]}
+            elif unknown_active:
+                store.execute("UPDATE monitor SET unknown_active=0 WHERE id=1")
             for loop in loops.values():
                 for alert in loop["alerts"]:
                     active[alert["key"]] = {
@@ -91,12 +104,22 @@ def notify(binary, db, state, receiver, grace):
                 payload = json.loads(raw)
                 if key not in active:
                     loop = loops.get(payload.get("loop_id"))
-                    if not recovery and loop and confirmed_recovery(payload, loop, grace):
+                    evidence = None
+                    if not recovery and payload.get("scope") == "watchdog" and not watchdog_unknown:
+                        evidence = {"kind": "watchdog-readable", "checked_at": report["checked_at"],
+                                    "verified_effect": None}
+                    elif not recovery and loop and confirmed_recovery(payload, loop, grace):
                         receipt = loop["last_scheduled"]
-                        store.execute("UPDATE alerts SET recovery=? WHERE key=?",
-                                      (json.dumps({"receipt": receipt, "verified_effect": None}), key))
+                        evidence = {"kind": "scheduler-only", "receipt": receipt,
+                                    "dry_run": receipt["status"] == "dry-run", "verified_effect": None}
+                    if evidence:
+                        # Definitely unsent alerts can be superseded by proved recovery.
+                        # Uncertain delivery must remain held, even after recovery.
+                        store.execute("UPDATE alerts SET recovery=?,state=CASE WHEN state='pending' "
+                                      "THEN 'resolved-unsent' ELSE state END WHERE key=?",
+                                      (json.dumps(evidence), key))
                         store.commit()
-                        print("RECOVERY", key, receipt["id"])
+                        print("RECOVERY", key, evidence["kind"])
                     continue
                 if status != "pending":
                     if status == "uncertain":
