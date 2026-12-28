@@ -1,0 +1,145 @@
+#!/usr/bin/env python3
+"""One-shot local watchdog notification example. No schedules or external sends."""
+import argparse
+from contextlib import closing
+import fcntl
+import http.client
+import json
+import os
+from pathlib import Path
+import sqlite3
+import subprocess
+from urllib.parse import urlsplit
+
+def snapshot(binary, db, grace):
+    try:
+        result = subprocess.run([binary, "-health", "-health-json", "-db", db,
+                                 "-health-grace", f"{grace}s"],
+                                capture_output=True, timeout=15, check=False)
+        report = json.loads(result.stdout)
+        if result.returncode != {"no-alerts": 0, "attention": 1, "unknown": 2}[report["status"]]:
+            raise ValueError("exit/report mismatch")
+        return report
+    except (OSError, subprocess.TimeoutExpired, ValueError, KeyError, TypeError):
+        return {"status": "unknown", "error": "Watchdog process/report unavailable; inspect locally.",
+                "checked_at": 0, "loops": []}
+
+def confirmed_recovery(old, loop, grace):
+    receipt = loop.get("last_scheduled")
+    return (loop.get("enabled") and loop.get("trigger") == "schedule"
+            and loop.get("state") in ("execution-receipt", "dry-run-receipt")
+            and not loop.get("alerts") and receipt
+            and receipt.get("id") != old.get("last_scheduled_id")
+            and receipt.get("version") == loop.get("version")
+            and receipt.get("source") == "schedule"
+            and receipt.get("scheduled_for") is not None
+            and receipt["started"] >= old["checked_at"]
+            and receipt["started"] - receipt["scheduled_for"] <= grace
+            and receipt.get("status") in ("succeeded", "dry-run")
+            and receipt.get("finished") is not None)
+
+def notify(binary, db, state, receiver, grace):
+    target = urlsplit(receiver)
+    if (target.scheme != "http" or target.hostname != "127.0.0.1"
+            or not target.port or target.username or target.password
+            or target.query or target.fragment or target.path != "/alerts"):
+        raise ValueError("Only explicit http://127.0.0.1:PORT/alerts is supported")
+    db_path, state_path = Path(db).resolve(), Path(state).resolve()
+    if (db_path == state_path or (db_path.exists() and state_path.exists()
+                                 and os.path.samefile(db_path, state_path))):
+        raise ValueError("Notification state must not be the Autonomy database")
+    os.umask(0o077)
+    # Separate, operator-owned state and lock; never overlap sends.
+    with open(str(state_path) + ".lock", "a", encoding="utf-8") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        with closing(sqlite3.connect(state_path)) as store:
+            store.execute("CREATE TABLE IF NOT EXISTS config(identity TEXT PRIMARY KEY)")
+            store.execute("""CREATE TABLE IF NOT EXISTS alerts(
+                key TEXT PRIMARY KEY, payload TEXT NOT NULL,
+                state TEXT NOT NULL, recovery TEXT)""")
+            identity = json.dumps([str(db_path), receiver, grace])
+            previous = store.execute("SELECT identity FROM config").fetchone()
+            if previous and previous[0] != identity:
+                raise ValueError("State belongs to a different monitor configuration")
+            store.execute("INSERT OR IGNORE INTO config VALUES(?)", (identity,))
+            # A crash during a send has uncertain effects; never blindly resend.
+            store.execute("UPDATE alerts SET state='uncertain' WHERE state='sending'")
+            store.commit()
+            report = snapshot(binary, str(db_path), grace)
+            active = {}
+            loops = {loop["id"]: loop for loop in report["loops"]}
+            if report["status"] == "unknown" and not loops:
+                active["watchdog:unknown"] = {"key": "watchdog:unknown",
+                    "code": "unknown", "level": "unknown", "detail": report["error"],
+                    "checked_at": report["checked_at"]}
+            for loop in loops.values():
+                for alert in loop["alerts"]:
+                    active[alert["key"]] = {
+                        **alert, "loop_id": loop["id"], "loop_name": loop["name"],
+                        "revision": loop["version"], "checked_at": report["checked_at"],
+                        "next_expected": loop["next_expected"],
+                        "last_scheduled_id": (loop.get("last_scheduled") or {}).get("id"),
+                        "last_execution_success": loop.get("last_execution_success"),
+                        "last_verified_effect": None,
+                    }
+            for key, payload in active.items():
+                store.execute("INSERT OR IGNORE INTO alerts VALUES(?,?,'pending',NULL)",
+                              (key, json.dumps(payload)))
+            store.commit()
+            for key, raw, status, recovery in store.execute(
+                    "SELECT key,payload,state,recovery FROM alerts").fetchall():
+                payload = json.loads(raw)
+                if key not in active:
+                    loop = loops.get(payload.get("loop_id"))
+                    if not recovery and loop and confirmed_recovery(payload, loop, grace):
+                        receipt = loop["last_scheduled"]
+                        store.execute("UPDATE alerts SET recovery=? WHERE key=?",
+                                      (json.dumps({"receipt": receipt, "verified_effect": None}), key))
+                        store.commit()
+                        print("RECOVERY", key, receipt["id"])
+                    continue
+                if status != "pending":
+                    if status == "uncertain":
+                        print("UNCERTAIN; reconcile receiver before retrying", key)
+                    continue
+                # Commit before sending: a process crash cannot create a blind duplicate.
+                store.execute("UPDATE alerts SET state='sending' WHERE key=?", (key,))
+                store.commit()
+                connection = http.client.HTTPConnection("127.0.0.1", target.port, timeout=3)
+                try:
+                    try:
+                        connection.connect()
+                    except OSError:
+                        # No HTTP request bytes were sent.
+                        outcome = "pending"
+                    else:
+                        try:
+                            connection.request("POST", "/alerts", body=raw.encode(),
+                                               headers={"Content-Type": "application/json",
+                                                        "Idempotency-Key": key})
+                            response = connection.getresponse()
+                            outcome = "delivered" if 200 <= response.status < 300 else "uncertain"
+                        except (OSError, http.client.HTTPException):
+                            outcome = "uncertain"
+                finally:
+                    connection.close()
+                store.execute("UPDATE alerts SET state=? WHERE key=?", (outcome, key))
+                store.commit()
+                print(outcome.upper(), key)
+            held = store.execute("SELECT count(*) FROM alerts WHERE state IN ('pending','uncertain')").fetchone()[0]
+            return 2 if held or report["status"] == "unknown" else (1 if active else 0)
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--binary", required=True)
+    parser.add_argument("--db", required=True)
+    parser.add_argument("--state", required=True)
+    parser.add_argument("--receiver", required=True)
+    parser.add_argument("--grace-seconds", type=int, default=120)
+    args = parser.parse_args()
+    if args.grace_seconds < 0:
+        parser.error("Grace must be nonnegative")
+    return notify(args.binary, args.db, args.state, args.receiver, args.grace_seconds)
+
+if __name__ == "__main__":
+    raise SystemExit(main())

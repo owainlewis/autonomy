@@ -26,3 +26,5 @@ Run the command from a timer/service independent of Autonomy, with its own healt
 Healthy observations need not send notifications. Verify scheduler recovery against a subsequent known on-time completed scheduled receipt and cleared condition; a disabled loop or a disappearing receipt is not proof of recovery. A successful command or dry scheduling receipt still does not verify an external business effect. Never automatically retry a command whose external effects are uncertain. Inspect its evidence and seek the required approval first.
 
 This check is not an alert delivery service, does not install a cron job, and cannot alert when its own host or monitor is down. Independent remote monitoring and approved notification delivery are separate integration work.
+
+A small [independent local notification example](../examples/health/README.md) demonstrates the adapter boundary with an explicit loopback receiver and separate durable state. It is not installed, production-ready, or an external destination integration.
